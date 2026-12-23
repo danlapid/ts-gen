@@ -233,7 +233,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        corpus: [workers_types, workers_types_mono, dom]
+        corpus: [workers_types, workers_types_fallible, workers_types_no_mono, dom]
         api: [stable, unstable]
         include:
         - corpus: workers_types_features

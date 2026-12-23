@@ -128,3 +128,4 @@ mod webidl_setlike;
 mod webidl_simple;
 mod webidl_throws;
 mod webidl_upcast;
+mod workers_types;

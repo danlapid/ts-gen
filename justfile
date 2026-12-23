@@ -93,8 +93,8 @@ test-features:
     done
     check "$(echo $features | tr ' ' ,)"
 
-# Generate Rust from workers/workers.tw, @cloudflare/workers-types (default and mono), and from dom/dom.tw, TypeScript's lib.dom, and check that it compiles against both js-sys APIs (requires wasm32-unknown-unknown). The workers-types it is lowered from is the one npm pins with workers/workers-types.patch applied, or the recipe fails. `workers_types_features`, which the default leaves out, gates workers-types on its features and checks it with none, with each alone and with all. CI runs one corpus against one API per job.
-test-corpus names="workers_types workers_types_mono dom" apis="stable unstable":
+# Generate Rust from workers/workers.tw, @cloudflare/workers-types, and from dom/dom.tw, TypeScript's lib.dom, each under the arguments that head it, and check that it compiles against both js-sys APIs (requires wasm32-unknown-unknown). workers-types is headed by --experimental-generic-mono: `workers_types_fallible` adds --fallible to it and `workers_types_no_mono` leaves the heading's mono out. The workers-types it is lowered from is the one npm pins with workers/workers-types.patch applied, or the recipe fails. `workers_types_features`, which the default leaves out, gates workers-types on its features and checks it with none, with each alone and with all. CI runs one corpus against one API per job.
+test-corpus names="workers_types workers_types_fallible workers_types_no_mono dom" apis="stable unstable":
     #!/usr/bin/env bash
     set -euo pipefail
     cd {{justfile_directory()}}
@@ -124,9 +124,10 @@ test-corpus names="workers_types workers_types_mono dom" apis="stable unstable":
     for name in {{names}}; do
         case $name in
             # The IR `tests/workers.rs` holds to workers-types, under the
-            # arguments that head it.
+            # arguments that head it: its generics are mono.
             workers_types) generate workers/workers.tw $name -- $(heading workers/workers.tw) & ;;
-            workers_types_mono) generate workers/workers.tw $name -- $(heading workers/workers.tw) --experimental-generic-mono --fallible & ;;
+            workers_types_fallible) generate workers/workers.tw $name -- $(heading workers/workers.tw) --fallible & ;;
+            workers_types_no_mono) generate workers/workers.tw $name -- $(heading workers/workers.tw | sed 's/ --experimental-generic-mono//') & ;;
             workers_types_features) generate workers/workers.tw $name -- $(heading workers/workers.tw) --cargo-features $out/$name/$name.toml & ;;
             # The IR `tests/dom.rs` holds to lib.dom, under the arguments that
             # head it, left out of mono: its bindings there don't compile yet.

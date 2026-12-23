@@ -45,8 +45,9 @@ use ts_gen_wasm_bindgen::PromiseReturns;
 /// A test of a declaration file too large to bind whole names its IR and
 /// what it takes of it: `//! @ts-gen --ir dom/dom.tw --export Headers` is
 /// `Headers` of the web platform, and the types its bindings reach, under
-/// the arguments that head the IR: `dom.tw`'s `--fallible`. None of them
-/// is `web_sys`'s, and the standard library is `js_sys`'s.
+/// the arguments that head the IR: `dom.tw`'s `--fallible`, and
+/// `workers.tw`'s `--experimental-generic-mono`. None of them is
+/// `web_sys`'s, and the standard library is `js_sys`'s.
 fn main() {
     let out_dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     let crate_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
@@ -423,7 +424,9 @@ fn generate_bindings(entry: &Entry, out_dir: &Path) {
     roots.extend(exports.map(|spec| Root::named(spec, &ir)));
 
     let mut options = ts_gen_wasm_bindgen::GenerateOptions::new()
-        .experimental_generic_mono(entry.test.experimental_generic_mono)
+        .experimental_generic_mono(
+            entry.test.experimental_generic_mono || entry.fixture.experimental_generic_mono,
+        )
         .fallible(entry.test.fallible || entry.fixture.fallible)
         .promise_returns(entry.test.promise_returns.unwrap_or(PromiseReturns::Both))
         .features(entry.fixture.cargo_features)

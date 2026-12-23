@@ -58,8 +58,9 @@ workers/                       # the Workers runtime, as `@cloudflare/workers-ty
 ├── features.d.ts              # the feature of each API, a `--annotate` side file of `@tw-feature` tags
 ├── workers.d.ts               # the `//! @ts-gen` flags `workers.tw` is lowered under
 └── workers.tw                 # `index.d.ts` lowered against std by `tests/workers.rs`, under the
-                               #   features of `features.d.ts`: the corpus check compiles its Rust,
-                               #   default, mono and gated on each feature
+                               #   features of `features.d.ts` and headed by
+                               #   `--experimental-generic-mono`: the corpus check compiles its Rust,
+                               #   as headed and gated on each feature, and `workers_types.rs` runs it
 
 wasm-bindgen/                  # the `ts-gen-wasm-bindgen` crate: IR → Rust source, a transformer
 ├── src/                       #   over the IR's AST and scope analysis; depends on `ts-gen-abi` alone
@@ -214,7 +215,9 @@ Four layers:
      `workers/workers.d.ts` is lowered as a fixture is, into
      `workers/workers.tw`, the whole of `@cloudflare/workers-types`,
      whose Rust no snapshot holds. Its header exports the globals of
-     `index.d.ts` and each module it declares. `workers/features.d.ts`
+     `index.d.ts` and each module it declares, under
+     `--experimental-generic-mono`, which every binding of it is
+     generated with. `workers/features.d.ts`
      is layered on it as any `--annotate` side file is, and states the
      feature of each API: a binding a Worker has by its configuration
      (`kv`, `r2`, `ai`) or a module it imports (`sockets`), named as the
@@ -251,6 +254,9 @@ Four layers:
    no `web_sys` type. Node backs them, or a
    class the test installs under the interface's name. A root that
    reaches `Node` reaches the whole DOM, so none does.
+   `workers_types.rs` runs declarations of `workers/workers.tw` the same
+   way, under the `--experimental-generic-mono` that heads it: what Node
+   has of the Workers runtime, and a binding as an object of its methods.
    `just test-features` compiles the snapshots of the `features`
    fixture, whose bindings are gated on cargo features, with no feature,
    with each alone, with each two and with all of them, and those of
@@ -258,8 +264,10 @@ Four layers:
    compile error under one of them, and a private item left with no
    caller a warning.
 4. **Corpus check** (`just test-corpus`) — the whole pipeline on real
-   declaration files: `@cloudflare/workers-types` (default and mono),
-   as `workers/workers.tw`, and TypeScript's
+   declaration files: `@cloudflare/workers-types`, as
+   `workers/workers.tw` under the `--experimental-generic-mono` that
+   heads it, with `--fallible` added and with its mono left out, and
+   TypeScript's
    `lib.dom.d.ts` (`--fallible`), as `dom/dom.tw`, generate Rust that
    `cargo check` accepts for
    `wasm32`, against the stable js-sys API and the unstable one. Nothing
