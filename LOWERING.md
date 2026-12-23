@@ -2542,6 +2542,13 @@ enum SignalMapKind {
 * Properties no enum can be declared of warn, and the lookup states
   `Any`. An enum whose arms a read can't tell apart warns as a
   [union](#unions) read does.
+* A lookup is stated only where its key is one: a literal, or a `keyof`
+  parameter in scope where it is written. Anywhere else it reads as
+  `Any`, with a warning. That is the lookup of a generic alias whose
+  key is its own parameter, which [erases](#primitive-constrained-parameters-erase)
+  (`type Listener<K extends keyof M> = (e: M[K]) => void` is `fn(Any)`,
+  at each use too), and an arm of a union, where a type parameter is
+  any value (`M[K] | string` is an enum of `str` and `Any`).
 
 ### Primitive-constrained parameters erase
 

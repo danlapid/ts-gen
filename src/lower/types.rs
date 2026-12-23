@@ -541,7 +541,19 @@ impl Lowerer<'_> {
                     TypeRef::StringLiteral(s) => T::Lit(abi::Literal::Str(s.clone())),
                     i => self.ty(i, cx),
                 };
-                T::Index(Box::new(m), Box::new(k), None)
+                // A parameter the parse erased is no key where it is read:
+                // an alias's `K extends keyof M`, unfolded at a use.
+                match k {
+                    T::Lit(_) | T::Named(_) => T::Index(Box::new(m), Box::new(k), None),
+                    _ => {
+                        self.warn(format!(
+                            "{}: `{}` has no IR type and reads as `Any`",
+                            cx.location(),
+                            t.format_ts()
+                        ));
+                        T::Any
+                    }
+                }
             }
             other => {
                 self.warn(format!(

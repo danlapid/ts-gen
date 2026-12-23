@@ -141,6 +141,35 @@ fn no_type_interfaces_states_none() {
     );
 }
 
+/// What a `--provides` file is read without is warned of, though it is
+/// read once the inputs' diagnostics are printed.
+#[test]
+fn provides_warnings() {
+    let d = scratch("provides-warnings");
+    let dts = "interface Env { a: string }
+interface Handler<E> {
+  bind<K extends keyof E>(key: K): E[K];
+  pick<T>(x: T): void;
+  run(): void;
+}
+";
+    std::fs::write(d.join("api.d.ts"), dts).unwrap();
+    let provides = "declare const h: Handler<Env>;\nexport default h;\n";
+    std::fs::write(d.join("provides.d.ts"), provides).unwrap();
+    let mut run = bin();
+    run.current_dir(&d)
+        .args(["--ir", "-i", "api.d.ts", "--provides", "provides.d.ts"]);
+    let out = run.output().unwrap();
+    assert!(stdout(&out).contains("run"), "{}", stdout(&out));
+    let warned = String::from_utf8_lossy(&out.stderr);
+    for warning in [
+        "provides bind: a method keyed by a type parameter of its interface is not supported, skipping",
+        "provides default.pick: generic methods are not supported, skipping",
+    ] {
+        assert!(warned.contains(warning), "{warning}\n{warned}");
+    }
+}
+
 /// What the lowering warns of goes to stderr, beside the IR.
 #[test]
 fn ir_warnings() {

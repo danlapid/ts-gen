@@ -10715,6 +10715,29 @@ fn a_declaration_the_lib_has_too_reads_no_parameter_as_a_map() {
 }
 
 #[test]
+fn a_lookup_whose_key_is_left_open_states_no_index() {
+    let map = "interface E { type: string }
+         interface M { a: E; b: E }";
+    let (text, _) = std_ir(&format!(
+        "{map}
+         type Listener<K extends keyof M> = (e: M[K]) => void;
+         declare class S {{ on<K extends keyof M>(k: K, l: Listener<K>): void; }}"
+    ));
+    assert!(
+        text.contains("on<K in keyof M>(k: K, l: fn(Any)) throws;"),
+        "{text}"
+    );
+    let (text, _) = std_ir(&format!(
+        "{map}
+         declare class S {{ get<K extends keyof M>(k: K): M[K] | string; }}"
+    ));
+    assert!(
+        text.contains("enum SGetResult {\n  Str(str);\n  Any(Any);\n}"),
+        "{text}"
+    );
+}
+
+#[test]
 fn an_interface_a_class_implements_is_a_values() {
     let text = ir(&format!(
         "{EVENTS}

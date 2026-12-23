@@ -481,7 +481,12 @@ fn lower(cli: &Cli, inputs: &[PathBuf], libs: &[Ir]) -> Result<Input> {
             .push(ts_gen::lower::parse_bound(b).map_err(|e| anyhow!("--bound {e}"))?);
     }
     if let Some(spec) = &cli.provides {
-        opts.provides = ts_gen::provides::resolve(spec, &module, &mut gctx)?;
+        // The inputs' diagnostics are printed by now: what the provides
+        // file is read without is found here.
+        let printed = gctx.diagnostics.diagnostics.len();
+        let provides = ts_gen::provides::resolve(spec, &module, &mut gctx);
+        gctx.diagnostics.emit_since(printed);
+        opts.provides = provides?;
     }
     match &cli.emit_lib {
         Some(name) => {
