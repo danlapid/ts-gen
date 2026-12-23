@@ -15,7 +15,7 @@ use crate::parse::literal_union::{merge_member_branches, MergeMode};
 use crate::parse::scope::ScopeId;
 use crate::parse::types::{
     binding_pattern_name, convert_formal_params_scoped, convert_ts_type_scoped,
-    convert_type_params, drop_member,
+    convert_type_params, note_bounds, note_signature,
 };
 use crate::util::naming::{owned, to_snake_case, Used};
 
@@ -888,18 +888,16 @@ pub fn convert_ts_signature(
         // An object type with `new` is a constructor *value*; only a
         // `declare var X: ...` static side (handled in `merge.rs`) makes
         // it the constructor of a class.
-        TSSignature::TSConstructSignatureDeclaration(sig) => {
-            let result = sig.return_type.as_deref();
-            drop_member(Some(&sig.params), result, parent_scope, ctx.scopes);
+        TSSignature::TSConstructSignatureDeclaration(_) => {
+            crate::parse::types::note_member(sig, parent_scope, ctx.scopes);
             ctx.diag.warn(format!(
                 "Construct signature on `{}` is not a class constructor, skipping",
                 parent.unwrap_or("<anonymous>")
             ));
             vec![]
         }
-        TSSignature::TSCallSignatureDeclaration(sig) => {
-            let result = sig.return_type.as_deref();
-            drop_member(Some(&sig.params), result, parent_scope, ctx.scopes);
+        TSSignature::TSCallSignatureDeclaration(_) => {
+            crate::parse::types::note_member(sig, parent_scope, ctx.scopes);
             skip_call_signature(parent.unwrap_or("<anonymous>"), ctx.diag);
             vec![]
         }
@@ -954,7 +952,7 @@ fn convert_property_signature(
     let Some(js_name) = property_key_name(&prop.key) else {
         let (Some(s), Some(owner)) = (well_known_symbol(&prop.key), parent) else {
             let own = prop.type_annotation.as_deref();
-            drop_member(None, own, parent_scope, ctx.scopes);
+            note_signature(None, None, None, own, parent_scope, ctx.scopes);
             skip_computed(&prop.key, parent, ctx);
             return vec![];
         };
@@ -1026,8 +1024,14 @@ fn convert_method_signature(
                     method_signature(format!("[Symbol.{s}]"), method, None, parent_scope, ctx);
                 ctx.scopes.add_symbol_members(parent_scope, owner, members);
             } else {
-                let own = method.return_type.as_deref();
-                drop_member(Some(&method.params), own, parent_scope, ctx.scopes);
+                note_signature(
+                    method.type_parameters.as_deref(),
+                    method.this_param.as_deref(),
+                    Some(&method.params),
+                    method.return_type.as_deref(),
+                    parent_scope,
+                    ctx.scopes,
+                );
                 skip_computed(&method.key, parent, ctx);
             }
             vec![]
@@ -1051,6 +1055,7 @@ fn method_signature(
     // against this scope so `T` and friends bind to the local
     // declaration first.
     let body_scope = create_body_scope(&mut type_params, parent_scope, ctx);
+    note_bounds(method.type_parameters.as_deref(), body_scope, ctx.scopes);
 
     // Hoist anonymous `{ ... }` parameter types into named interfaces
     // when we know the surrounding parent name. Without `parent` we
@@ -1091,7 +1096,7 @@ fn method_signature(
         }
     }
     let this = method.this_param.as_deref();
-    let return_type = crate::parse::types::without_this(return_type, this, body_scope, ctx.scopes);
+    note_signature(None, this, None, None, body_scope, ctx.scopes);
 
     match method.kind {
         TSMethodSignatureKind::Get => vec![Member::Getter(GetterMember {
@@ -1179,8 +1184,15 @@ fn convert_class_method(
                     class_method(format!("[Symbol.{s}]"), method, None, parent_scope, ctx);
                 ctx.scopes.add_symbol_members(parent_scope, owner, members);
             } else {
-                let own = method.value.return_type.as_deref();
-                drop_member(Some(&method.value.params), own, parent_scope, ctx.scopes);
+                let func = &method.value;
+                note_signature(
+                    func.type_parameters.as_deref(),
+                    func.this_param.as_deref(),
+                    Some(&func.params),
+                    func.return_type.as_deref(),
+                    parent_scope,
+                    ctx.scopes,
+                );
                 skip_computed(&method.key, parent, ctx);
             }
             vec![]
@@ -1206,6 +1218,7 @@ fn class_method(
         MethodDefinitionKind::Constructor => parent_scope,
         _ => create_body_scope(&mut type_params, parent_scope, ctx),
     };
+    note_bounds(func.type_parameters.as_deref(), body_scope, ctx.scopes);
 
     let params = match parent {
         Some(p) => {
@@ -1255,7 +1268,7 @@ fn class_method(
 
     let is_static = method.r#static;
     let this = func.this_param.as_deref();
-    let return_type = crate::parse::types::without_this(return_type, this, body_scope, ctx.scopes);
+    note_signature(None, this, None, None, body_scope, ctx.scopes);
 
     match method.kind {
         MethodDefinitionKind::Constructor => {
@@ -1350,7 +1363,7 @@ fn convert_class_property(
     let Some(js_name) = property_key_name(&prop.key) else {
         let (Some(s), Some(owner)) = (well_known_symbol(&prop.key), parent) else {
             let own = prop.type_annotation.as_deref();
-            drop_member(None, own, parent_scope, ctx.scopes);
+            note_signature(None, None, None, own, parent_scope, ctx.scopes);
             skip_computed(&prop.key, parent, ctx);
             return vec![];
         };
@@ -1434,7 +1447,7 @@ fn convert_accessor_property(
     let Some(js_name) = property_key_name(&acc.key) else {
         let (Some(s), Some(owner)) = (well_known_symbol(&acc.key), parent) else {
             let own = acc.type_annotation.as_deref();
-            drop_member(None, own, parent_scope, ctx.scopes);
+            note_signature(None, None, None, own, parent_scope, ctx.scopes);
             skip_computed(&acc.key, parent, ctx);
             return vec![];
         };

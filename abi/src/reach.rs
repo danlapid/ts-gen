@@ -49,7 +49,9 @@ pub enum Roots<'r> {
 pub struct Erased {
     /// The declaration the type was written in. It is followed as that
     /// declaration is reached; with none, it was a function's, a
-    /// variable's or a constant's, which exist at runtime.
+    /// variable's or a constant's, which exist at runtime. One the IR
+    /// doesn't have is as one nothing reaches: what it named is kept
+    /// whole.
     pub owner: Option<Location>,
     /// How the owner is reached for it to be followed: [`VALUE`] for a
     /// member, with [`PROPS`] for a property, and each bit for a parent.
@@ -68,6 +70,9 @@ pub enum ErasedName {
     Decl(Location),
     /// A type parameter of the owner.
     Param(String),
+    /// A type as the owner writes it, named as a value's is: each of its
+    /// arguments as what it is given to names its parameter.
+    Type(Type),
 }
 
 /// How each declaration is reached.
@@ -208,7 +213,10 @@ pub fn reach(ir: &Ir, libs: &[&Ir], roots: Roots<'_>) -> Reach {
     for (i, lib) in libs.iter().enumerate() {
         walk.collect(&lib.items, Some(i), None, &mut Vec::new(), &mut Vec::new());
     }
-    let mut real = Vec::new();
+    // What a type of no declaration named, and of one the IR doesn't
+    // have, which nothing reaches.
+    let (mut real, mut unreached) = (Vec::new(), Vec::new());
+    let mut unreached_types = Vec::new();
     if let Roots::Real { erased, .. } = roots {
         for e in erased {
             let owner = e
@@ -219,9 +227,17 @@ pub fn reach(ir: &Ir, libs: &[&Ir], roots: Roots<'_>) -> Reach {
                 (Some(Some(&i)), names) => {
                     walk.sites[i].erased.push((e.when, e.how, names.clone()))
                 }
-                (None, ErasedName::Decl(loc)) => {
+                (owner, ErasedName::Decl(loc)) => {
                     let named = walk.index.get(&(None, loc.clone()));
-                    real.extend(named.map(|i| (*i, e.how)));
+                    let of = if owner.is_none() {
+                        &mut real
+                    } else {
+                        &mut unreached
+                    };
+                    of.extend(named.map(|i| (*i, e.how)));
+                }
+                (Some(None), ErasedName::Type(t)) => {
+                    unreached_types.extend(e.owner.as_ref().map(|at| (at, t)));
                 }
                 _ => {}
             }
@@ -279,6 +295,12 @@ pub fn reach(ir: &Ir, libs: &[&Ir], roots: Roots<'_>) -> Reach {
                 walk.hits
                     .push((i, if whole { VALUE } else { KEYED | PROPS }));
             }
+        }
+        for (i, how) in unreached {
+            walk.erased_as(i, how);
+        }
+        for (at, t) in unreached_types {
+            walk.ty(t, VALUE, &at.context());
         }
         walk.take("no declaration: it is kept whole");
         walk.close();
@@ -498,7 +520,7 @@ impl<'a> Walk<'_, 'a> {
                 let cx = base.with_tparams(&a.tparams);
                 self.enter(&a.tparams);
                 self.ty(&a.ty, bit, &cx);
-                let erased = self.erased(i, bit);
+                let erased = self.erased(i, bit, &cx);
                 self.leave(&a.tparams, &cx, bit == VALUE, &erased)
             }
             TypeDecl::Class(c) => {
@@ -524,7 +546,7 @@ impl<'a> Walk<'_, 'a> {
                         }
                     }
                 }
-                let erased = self.erased(i, bit);
+                let erased = self.erased(i, bit, &cx);
                 self.leave(&c.tparams, &cx, bit == VALUE, &erased)
             }
             TypeDecl::Enum(e) => {
@@ -543,6 +565,7 @@ impl<'a> Walk<'_, 'a> {
                         self.member(m, &base);
                     }
                 }
+                self.erased(i, bit, &base);
                 Vec::new()
             }
         }
@@ -551,8 +574,8 @@ impl<'a> Walk<'_, 'a> {
     /// Names what the types of the declaration `i` that the IR doesn't
     /// state did, where it is reached as `bit`, and returns how each
     /// names a type parameter of the declaration.
-    fn erased(&mut self, i: usize, bit: u8) -> Vec<(String, u8)> {
-        let (mut params, mut decls) = (Vec::new(), Vec::new());
+    fn erased(&mut self, i: usize, bit: u8, cx: &Context<'_>) -> Vec<(String, u8)> {
+        let (mut params, mut decls, mut types) = (Vec::new(), Vec::new(), Vec::new());
         for (when, how, names) in &self.sites[i].erased {
             if when & bit == 0 {
                 continue;
@@ -563,10 +586,14 @@ impl<'a> Walk<'_, 'a> {
                     decls.extend(named.map(|j| (*j, *how)));
                 }
                 ErasedName::Param(name) => params.push((name.clone(), *how)),
+                ErasedName::Type(t) => types.push(t.clone()),
             }
         }
         for (j, how) in decls {
             self.erased_as(j, how);
+        }
+        for t in types {
+            self.ty(&t, VALUE, cx);
         }
         params
     }
@@ -1078,6 +1105,29 @@ mod tests {
         assert!(!r.type_level(&at("N")));
         let r = erasing(&src, &[erased(Some("M"), VALUE | PROPS, decl("Api"))]);
         assert!(r.type_level(&at("N")));
+    }
+
+    #[test]
+    fn an_erased_type_of_an_enum_and_of_no_declaration_is_followed() {
+        let src = "interface E { get type(): str; }
+             interface M { get open(): E; }
+             interface Api { get<K in keyof M>(k: K); }
+             enum Listener { Str(str); Fn(fn()); }
+             class Real { on<K in keyof M>(k: K); take(l: Listener); }";
+        let decl = |name: &str| ErasedName::Decl(at(name));
+        // Of an enum, as it is reached.
+        let r = erasing(src, &[erased(Some("Listener"), VALUE, decl("M"))]);
+        assert!(!r.type_level(&at("M")));
+        // Of a declaration the IR doesn't have, which nothing reaches:
+        // what it named is kept whole, and makes nothing real.
+        let r = erasing(src, &[erased(Some("Gone"), VALUE, decl("M"))]);
+        assert!(!r.type_level(&at("M")));
+        let r = erasing(src, &[erased(Some("Gone"), VALUE, decl("Api"))]);
+        assert!(r.type_level(&at("M")));
+        assert_eq!(
+            r.via(None, &at("Api"), VALUE),
+            Some("no declaration: it is kept whole")
+        );
     }
 
     #[test]

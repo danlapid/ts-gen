@@ -20,7 +20,7 @@ use crate::{gaps, stage, Failure, Oracle, Source};
 
 pub const LOWER: Oracle = Oracle {
     name: "lower-total",
-    about: "a `.d.ts` lowers, strict or not, to an IR that validates and reads back, with each constant it declares and each map it names where the IR states less an `interface`",
+    about: "a `.d.ts` lowers, strict or not, to an IR that validates and reads back, with each constant it declares and each map it names where the IR states less an `interface`, which is all that noting it changes",
     check: lower_total,
     cost: 8,
 };
@@ -190,8 +190,13 @@ fn unread(dts: &str, ir: &Ir) -> Vec<(&'static str, String)> {
 
 /// A member as its line of IR text.
 fn member_text(m: &Member) -> String {
+    decl_text(&Decl::Member(m.clone()))
+}
+
+/// A declaration as its IR text.
+fn decl_text(d: &Decl) -> String {
     let ir = Ir {
-        items: vec![Decl::Member(m.clone())],
+        items: vec![d.clone()],
         ..Default::default()
     };
     text::print(&ir).replace("ir 1;", "").trim().to_string()
@@ -261,6 +266,40 @@ fn reduced(ir: &Ir, whole: &[String]) -> Vec<(&'static str, String)> {
     reduced.into_iter().map(|name| (what, line(name))).collect()
 }
 
+/// LOWERING.md, "What the IR doesn't state": what the parse notes of a
+/// type it reads as less than is written says which interfaces are
+/// values, and nothing else of the IR. `unnoted` is the IR of `kept`'s
+/// text with nothing noted. Gives each declaration of `kept` that it has
+/// another of in its place, but for an `interface` that is a `type
+/// interface` there, whatever its members.
+fn noted(kept: &[Decl], unnoted: &[Decl]) -> Vec<(&'static str, String)> {
+    let what = "what the parse notes changes more of the IR than which interfaces are values";
+    if kept.len() != unnoted.len() {
+        let (kept, unnoted) = (kept.len(), unnoted.len());
+        let line = format!("{kept} declarations are {unnoted} with nothing noted");
+        return vec![(what, line)];
+    }
+    let mut out = Vec::new();
+    for (x, y) in kept.iter().zip(unnoted) {
+        match (x, y) {
+            _ if x == y => {}
+            (Decl::Namespace(x), Decl::Namespace(y)) if x.name == y.name => {
+                out.extend(noted(&x.items, &y.items))
+            }
+            (Decl::Module(x), Decl::Module(y)) if x.spec == y.spec => {
+                out.extend(noted(&x.items, &y.items))
+            }
+            (Decl::Class(x), Decl::Class(y))
+                if x.name == y.name && !x.type_level && y.type_level => {}
+            _ => {
+                let (x, y) = (decl_text(x), decl_text(y));
+                out.push((what, format!("{x}\n  is, with nothing noted:\n{y}")));
+            }
+        }
+    }
+    out
+}
+
 fn lower_total(src: &mut Source) -> Result<(), Failure> {
     let dts::Reordered {
         text: dts,
@@ -274,6 +313,8 @@ fn lower_total(src: &mut Source) -> Result<(), Failure> {
         let mut unsound = unsound(&ir);
         unsound.extend(unread(&dts, &ir));
         unsound.extend(reduced(&ir, &whole));
+        let unnoted = ts_gen::parse::scope::without_unstated(|| lower(&dts, strict))?;
+        unsound.extend(noted(&ir.items, &unnoted.items));
         let Some((what, _)) = unsound.first() else {
             stage(&reversed);
             ordered(&ir, &reversed, strict)?;
@@ -1601,5 +1642,38 @@ f(x: Any): bool throws;
         assert_eq!(reduced(&ir, &[]), []);
         let lowered = lower(NAMED, false).unwrap();
         assert_eq!(reduced(&lowered, &whole), []);
+    }
+
+    /// `noted` passes two IRs that differ in `M` alone, an `interface` of
+    /// the one and a `type interface` of the other, which is what the
+    /// producer lowers the text to with nothing noted. It finds a
+    /// function that differs too, an interface that is a `type
+    /// interface` only with the notes kept, and a declaration more.
+    #[test]
+    fn what_is_noted_changes_only_what_is_a_value() {
+        let kept = lower(NAMED, false).unwrap();
+        let reduced = text::parse(REDUCED).unwrap();
+        assert_eq!(noted(&kept.items, &reduced.items), []);
+        assert_eq!(noted(&kept.items, &kept.items), []);
+        let unnoted = ts_gen::parse::scope::without_unstated(|| lower(NAMED, false)).unwrap();
+        assert_eq!(text::print(&unnoted), text::print(&reduced));
+
+        let other = REDUCED.replace("f(x: Any): bool throws;", "f(x: Any): str throws;");
+        let other = text::parse(&other).unwrap();
+        let found: Vec<String> = noted(&kept.items, &other.items)
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect();
+        let line = "f(x: Any): bool throws;\n  is, with nothing noted:\nf(x: Any): str throws;";
+        assert_eq!(found, [line]);
+
+        let found = noted(&reduced.items, &kept.items);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].1.starts_with("type interface M {"), "{found:?}");
+
+        let found = noted(&kept.items, &reduced.items[1..]);
+        let line = "4 declarations are 3 with nothing noted";
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].1, line);
     }
 }

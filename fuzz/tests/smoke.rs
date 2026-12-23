@@ -1142,24 +1142,45 @@ mod front {
     /// that is an array and one that is a union, the object of an index,
     /// the argument of an alias that is a conditional, a parent that is
     /// an array, a type parameter's default, what a class implements, a
-    /// computed key, and a construct and a call signature.
-    const ERASED: [&str; 16] = [
-        "(x: unknown): x is Km;",
-        "(this: Km): void;",
-        "(cb: (this: Km) => void): void;",
-        "(): Km extends object ? Km : never;",
-        "(x: new () => Km): void;",
-        "<T>(x: T & Km): void;",
-        "<T extends Km[]>(x: T): void;",
-        "<T extends Km | undefined>(x: T): T;",
-        "(): [Km, string][0];",
-        "(): Ku<Km>;",
-        " extends Array<Km> {",
-        "<T = Km extends object ? Km : never> {",
-        " implements Km {",
-        " { [s]: Km; }",
-        " { new (): Km; }",
-        " { (x: Km): void; ",
+    /// computed key, and a construct and a call signature; then a `this`
+    /// parameter of a method and of a function that are keyed, and of a
+    /// method under a `@tw-abi` and a `@tw-nullish`, two conditionals
+    /// and two `this` parameters in the arms of one union, a construct
+    /// and a call signature in a second block of their interface, and a
+    /// `this` parameter in an alias's union. Each is with how many maps
+    /// it names.
+    const ERASED: [(&str, usize); 25] = [
+        ("(x: unknown): x is Km;", 1),
+        ("(this: Km): void;", 1),
+        ("(cb: (this: Km) => void): void;", 1),
+        ("(): Km extends object ? Km : never;", 1),
+        ("(x: new () => Km): void;", 1),
+        ("<T>(x: T & Km): void;", 1),
+        ("<T extends Km[]>(x: T): void;", 1),
+        ("<T extends Km | undefined>(x: T): T;", 1),
+        ("(): [Km, string][0];", 1),
+        ("(): Ku<Km>;", 1),
+        (" extends Array<Km> {", 1),
+        ("<T = Km extends object ? Km : never> {", 1),
+        (" implements Km {", 1),
+        (" { [s]: Km; }", 1),
+        (" { new (): Km; }", 1),
+        (" { (x: Km): void; p", 1),
+        ("<K extends keyof Km>(this: Km, k: K): ", 1),
+        ("<K extends keyof Km>(this: Km, key: K): ", 1),
+        ("(this: Km): number;", 1),
+        ("(this: Km): string | null;", 1),
+        (
+            "(x: (Km extends object ? Km : never) | (Km extends object ? Km : never)): void;",
+            2,
+        ),
+        (
+            "(x: string | ((this: Km) => void) | ((this: Km) => void)): void;",
+            2,
+        ),
+        (" { new (x: Km): Kf }", 1),
+        (" { (x: Km): void; q", 1),
+        (" = string | ((this: Km, ev: ", 1),
     ];
 
     /// `text` without the number each of its names ends in.
@@ -1183,18 +1204,18 @@ mod front {
     fn maps_are_erased_each_way() {
         for target in [For::Ir { strict: false }, For::Rust] {
             let mut written = vec![0; ERASED.len()];
-            for seed in 0..2000 {
+            for seed in 0..3000 {
                 let bytes = seed_bytes(seed);
                 let dts::Reordered { text, whole, .. } =
                     dts::reordered(&mut Source::new(&bytes), target);
                 let plain = unnumbered(&text);
-                let mut shapes = 0;
-                for (at, shape) in ERASED.iter().enumerate() {
+                let mut named = 0;
+                for (at, (shape, maps)) in ERASED.iter().enumerate() {
                     let found = plain.matches(shape).count();
                     written[at] += found;
-                    shapes += found;
+                    named += found * maps;
                 }
-                assert_eq!(shapes, whole.len(), "seed {seed}\n{text}");
+                assert_eq!(named, whole.len(), "seed {seed}\n{text}");
                 for map in &whole {
                     let declared = text.contains(&format!("interface {map} "))
                         || text.contains(&format!("type {map} = "));
@@ -1203,7 +1224,7 @@ mod front {
             }
             let unwritten = |at: &usize| written[*at] < 20;
             let unwritten: Vec<usize> = (0..ERASED.len()).filter(unwritten).collect();
-            let unwritten: Vec<&str> = unwritten.into_iter().map(|at| ERASED[at]).collect();
+            let unwritten: Vec<&str> = unwritten.into_iter().map(|at| ERASED[at].0).collect();
             assert_eq!(unwritten, [""; 0], "{written:?}");
         }
     }

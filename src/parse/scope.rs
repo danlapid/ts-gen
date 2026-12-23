@@ -144,6 +144,12 @@ impl TypeScope {
         }
     }
 
+    /// The type parameters bound in this scope only.
+    pub(crate) fn type_params(&self) -> impl Iterator<Item = &String> {
+        let bound = |(_, b): &(&String, &Binding)| !matches!(b, Binding::Declared(_));
+        self.names.iter().filter(bound).map(|(name, _)| name)
+    }
+
     /// Look up any binding in this scope only (not parent scopes).
     pub fn get_binding(&self, name: &str) -> Option<Binding> {
         self.names.get(name).copied()
@@ -168,6 +174,10 @@ pub struct ScopeArena {
     /// scope of the declaration each is written in. The IR producer notes
     /// what they name ([`crate::lower`]).
     unstated: Vec<(ScopeId, crate::ir::TypeRef)>,
+    /// The scope of each block of a class, an interface or an alias, with
+    /// the scope it is declared in and its name there: a merged
+    /// declaration has a block for each time it is written.
+    blocks: HashMap<ScopeId, (ScopeId, String)>,
     /// Instance methods keyed by a well-known symbol (`[Symbol.iterator]`),
     /// by the scope their declaration is declared in and its name. Only the
     /// IR producer reads them.
@@ -194,6 +204,22 @@ pub struct ScopeArena {
     aliases: HashMap<String, Vec<String>>,
 }
 
+thread_local! {
+    static UNNOTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `parse` with nothing noted of the types it reads less of than is
+/// written (`ScopeArena::unstated`). What is noted says which interfaces
+/// are values and nothing else of the IR, which the tests hold a lowering
+/// to by parsing both ways.
+#[doc(hidden)]
+pub fn without_unstated<R>(parse: impl FnOnce() -> R) -> R {
+    let before = UNNOTED.with(|unnoted| unnoted.replace(true));
+    let parsed = parse();
+    UNNOTED.with(|unnoted| unnoted.set(before));
+    parsed
+}
+
 impl ScopeArena {
     pub fn new() -> Self {
         Self {
@@ -203,6 +229,7 @@ impl ScopeArena {
             nullish: Default::default(),
             symbol_members: HashMap::new(),
             unstated: Vec::new(),
+            blocks: HashMap::new(),
             key_params: HashMap::new(),
             keyed: HashMap::new(),
             module_docs: Default::default(),
@@ -390,14 +417,36 @@ impl ScopeArena {
         id
     }
 
-    /// Create a child scope with the given parent.
-    /// Notes `types`, written in `scope`, as read as nothing.
+    /// Notes `types`, written in `scope`, as read as less than they say,
+    /// or as nothing: those that name something.
     pub(crate) fn note_unstated(
         &mut self,
         scope: ScopeId,
         types: impl IntoIterator<Item = crate::ir::TypeRef>,
     ) {
-        self.unstated.extend(types.into_iter().map(|t| (scope, t)));
+        if self.notes_nothing() {
+            return;
+        }
+        let types = types.into_iter().filter(crate::ir::TypeRef::names);
+        self.unstated.extend(types.map(|t| (scope, t)));
+    }
+
+    /// Notes `block` as the scope of a block of the declaration `name`
+    /// of `within`.
+    pub(crate) fn note_block(&mut self, block: ScopeId, within: ScopeId, name: &str) {
+        self.blocks.insert(block, (within, name.to_string()));
+    }
+
+    /// The declaration `scope` is a block of, by the scope it is declared
+    /// in and its name.
+    pub(crate) fn block(&self, scope: ScopeId) -> Option<(ScopeId, &str)> {
+        let (within, name) = self.blocks.get(&scope)?;
+        Some((*within, name))
+    }
+
+    /// Whether nothing is noted ([`without_unstated`]).
+    pub(crate) fn notes_nothing(&self) -> bool {
+        UNNOTED.with(|unnoted| unnoted.get())
     }
 
     pub(crate) fn unstated(&self) -> &[(ScopeId, crate::ir::TypeRef)] {
@@ -415,6 +464,7 @@ impl ScopeArena {
             || scope.names.values().any(declared)
     }
 
+    /// Create a child scope with the given parent.
     pub fn create_child(&mut self, parent: ScopeId) -> ScopeId {
         let id = ScopeId(self.scopes.len() as u32);
         self.scopes.push(TypeScope::new(Some(parent)));

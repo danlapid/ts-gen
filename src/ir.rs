@@ -233,30 +233,8 @@ pub enum TypeRef {
 
     // === Fallback ===
     /// For TS constructs we can't represent (conditional types, template
-    /// literals, etc.) — erased to `JsValue`. With it, the types it was
-    /// written with, in the scope it was written in: what it names is
-    /// still a value's where it is read ([`TypeRef::held`]).
-    Unresolved(String, Held),
-    /// A type read as another, which says less: a type predicate as
-    /// `boolean`, a constructor type as `any`, a result without the `this`
-    /// parameter of its signature. `held` is what was written and is no
-    /// longer said. Built by [`TypeRef::read_as`].
-    ReadAs {
-        reads: Box<TypeRef>,
-        held: Held,
-    },
-}
-
-/// The types a type was written with and is read without. Two types
-/// that read the same are the same type whatever each held, so it takes
-/// no part in comparing them.
-#[derive(Clone, Debug, Default)]
-pub struct Held(pub Vec<TypeRef>);
-
-impl PartialEq for Held {
-    fn eq(&self, _: &Held) -> bool {
-        true
-    }
+    /// literals, etc.) — erased to `JsValue`.
+    Unresolved(String),
 }
 
 /// `{ [P in K]?: V }`. Without `V` the type is homomorphic: each property
@@ -705,52 +683,6 @@ impl TypeRef {
         args.first()
     }
 
-    /// A construct with no type of its own, called `what`, that was
-    /// written with `held`.
-    pub fn unresolved(what: &str, held: impl IntoIterator<Item = TypeRef>) -> TypeRef {
-        let held = held.into_iter().filter(TypeRef::names);
-        TypeRef::Unresolved(what.to_string(), Held(held.collect()))
-    }
-
-    /// `reads`, which is read in place of a type written with `held`:
-    /// itself where `held` names nothing.
-    pub fn read_as(reads: TypeRef, held: impl IntoIterator<Item = TypeRef>) -> TypeRef {
-        let mut held: Vec<TypeRef> = held.into_iter().filter(TypeRef::names).collect();
-        match reads {
-            _ if held.is_empty() => reads,
-            TypeRef::ReadAs {
-                reads,
-                held: Held(mut inner),
-            } => {
-                inner.append(&mut held);
-                TypeRef::ReadAs {
-                    reads,
-                    held: Held(inner),
-                }
-            }
-            reads => TypeRef::ReadAs {
-                reads: Box::new(reads),
-                held: Held(held),
-            },
-        }
-    }
-
-    /// The type this is read as, without what a [`TypeRef::ReadAs`] held.
-    pub fn read(&self) -> &TypeRef {
-        match self {
-            TypeRef::ReadAs { reads, .. } => reads.read(),
-            other => other,
-        }
-    }
-
-    /// What this was written with that the type it reads as doesn't say.
-    pub fn held(&self) -> &[TypeRef] {
-        match self {
-            TypeRef::ReadAs { held, .. } | TypeRef::Unresolved(_, held) => &held.0,
-            _ => &[],
-        }
-    }
-
     /// Whether a name is written anywhere in it.
     pub fn names(&self) -> bool {
         let any = |ts: &[TypeRef]| ts.iter().any(TypeRef::names);
@@ -766,8 +698,6 @@ impl TypeRef {
             TypeRef::Mapped(m) => m.keys.names() || m.value.as_ref().is_some_and(TypeRef::names),
             TypeRef::Template { types, .. } => any(types),
             TypeRef::ObjectLiteral(props) => props.iter().any(|p| p.type_ref.names()),
-            TypeRef::Unresolved(_, held) => any(&held.0),
-            TypeRef::ReadAs { reads, held } => reads.names() || any(&held.0),
             _ => false,
         }
     }
@@ -805,13 +735,6 @@ impl TypeRef {
                     .collect(),
                 return_type: Box::new(sub(&sig.return_type)),
             }),
-            TypeRef::Unresolved(what, held) => {
-                TypeRef::Unresolved(what.clone(), Held(held.0.iter().map(sub).collect()))
-            }
-            TypeRef::ReadAs { reads, held } => TypeRef::ReadAs {
-                reads: Box::new(sub(reads)),
-                held: Held(held.0.iter().map(sub).collect()),
-            },
             other => other.clone(),
         }
     }
@@ -940,8 +863,7 @@ impl TypeRef {
                     .collect::<Vec<_>>()
                     .join("; ")
             ),
-            TypeRef::Unresolved(s, _) => s.clone(),
-            TypeRef::ReadAs { reads, .. } => reads.format_ts(),
+            TypeRef::Unresolved(s) => s.clone(),
         }
     }
 }

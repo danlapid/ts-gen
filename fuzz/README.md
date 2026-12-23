@@ -21,7 +21,7 @@ change for what its build leaves of five minutes.
 
 | oracle | checks |
 |---|---|
-| `lower-total` | a `.d.ts` lowers, by default and with `--strict-nullable`, to an IR that validates, names every declaration, and prints to text that parses back equal; each constant the text declares is a constant of the IR, of its literal's value and its tag's scalar; with its declarations in the reverse order it lowers to an IR that validates too, with the same `type interface`s; and a map that a function, a class or a variable names only where the IR states less than is written is an `interface` of it |
+| `lower-total` | a `.d.ts` lowers, by default and with `--strict-nullable`, to an IR that validates, names every declaration, and prints to text that parses back equal; each constant the text declares is a constant of the IR, of its literal's value and its tag's scalar; with its declarations in the reverse order it lowers to an IR that validates too, with the same `type interface`s; and a map that a function, a class or a variable names only where the IR states less than is written is an `interface` of it; lowered with nothing noted of such a type (`without_unstated`), it has the same declarations, each equal, but for the interfaces that are then a `type interface` |
 | `lower-siblings` | one TypeScript type lowers alike in the positions IR.md §9 and LOWERING.md read alike: through an alias, with each empty, as a setter, nested, under `NonNullable` and `@tw-nullish`; a member returning a `Promise` rejects with what its `@throws` says (§16), written on it or in an `--annotate` side file; and a `@deprecated` or a `@tw-feature` is stated on the member it is written on, a constant too, and on no other |
 | `rust-total` | a `.d.ts` generates Rust, by default and with `--experimental-generic-mono --fallible`, that parses, skips nothing but for a listed reason, and has an import for every member of the IR, and none for a member of a `type interface` |
 | `rust-siblings` | a member has the same Rust types written out and through an alias, and the alias is declared as its type is as an argument |
@@ -271,14 +271,28 @@ by `Km1 | undefined`; a class with a type parameter that defaults to a
 conditional, with a member keyed by a `unique symbol`, or that
 `implements` the map, whose properties it declares again as `tsc` wants;
 or a constant of an interface with a construct signature, or with a
-call signature beside a property. Each exists at runtime, or is the type
-of what does, so its map is a value however it is keyed: `reordered`
-gives the names of the maps so named with the text, and `lower-total`
-holds that none is a `type interface`. The maps are the ones a text
-declares for a keyed shape, never a type parameter, and no shape is of
-an interface nothing reaches, which roots nothing by what it erases. In
-a text `grown` the first part names a map of its own, and the added
-part any.
+call signature beside a property. Nine more have what is erased beside
+what isn't: a `this` parameter of a method and of a function that key a
+map, the same or another, and return an index of it
+(`n2<K extends keyof Km3>(this: Km1, k: K): Km3[K]`); of a method under
+a `@tw-abi u32` and under a `@tw-nullish`; two arms of one union, two
+conditionals and two function types with a `this` parameter, of two maps
+where the text has two, both named with it; a construct and a call
+signature in a second block of an interface, the first a property's,
+with a constant of the interface, which the second is without at times;
+and an alias nothing names, a union with a function type whose `this`
+parameter is the map (`type Kl4 = string | ((this: Km1, ev: C2) =>
+void)`), beside a class or an interface of the text. Each exists at
+runtime, or is the type of what does, or is reached by nothing and so
+kept whole with what it names, and its map is a value however it is
+keyed: `reordered` gives the names of the maps so named with the text,
+and `lower-total` holds that none is a `type interface`. It lowers each
+text with nothing noted as well, which changes that and nothing else of
+the IR. The maps are the ones a text declares for a keyed shape, never
+a type parameter. The first sixteen shapes are drawn by the bytes that
+drew them before there were more, so most texts are what they were. In
+a text `grown` the first part names a map and a class of its own, and
+the added part any, and keys what its keyed shapes do.
 A function, a method, a property, an accessor, a variable and a
 constructor has a doc comment at times: `@tw-nullish`, or `@throws` of
 `never`, `TypeError`, `Error`, an error

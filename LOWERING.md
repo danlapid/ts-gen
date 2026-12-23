@@ -4006,14 +4006,20 @@ take is gone, and what a class `implements` is [no
 parent](#a-classs-parents). A value of what such a type names crosses
 all the same.
 
-So wherever the lowering reads a type as less than it is written, it
-notes the declarations that type names, as it resolves them in the scope
-the type is written in: through an alias, a namespace and the arguments
-an alias is read at, and past a type parameter of the name. Each is a
-value **edge** from the declaration the type is a type of, a class, an
-interface or an alias, followed as that declaration is reached. A type
-of a function, a variable or a constant is followed from the start: they
-exist at runtime.
+So wherever a type is read as less than it is written, the declarations
+it names are noted, as they resolve in the scope the type is written in:
+through an alias, a namespace and the arguments an alias is read at, and
+past a type parameter of the name. Each is a value **edge** from the
+declaration the type is a type of, a class, an interface, an enum or an
+alias, followed as that declaration is reached. A type of a function, a
+variable or a constant is followed from the start: they exist at
+runtime.
+
+The type that is read holds nothing of what it was written with. What
+the parse reads as less it notes beside the type, by the scope it is
+written in, and the lowering what it reads as less itself: a note says
+which interfaces are values, and the rest of the IR is the same with it
+and without.
 
 ```ts
 interface Settings { depth: number }
@@ -4027,15 +4033,16 @@ named it.
 
 | read as less | what is noted |
 |---|---|
-| a type with no IR type (`Any`): a conditional, a mapped type with `as`, an `infer`, a `typeof` or an `import()` with arguments, a constructor type, an intersection read as one part | every type written in it |
-| a `this` parameter, a type predicate | its type |
+| a type with no IR type (`Any`): a conditional, a mapped type with `as`, an `infer`, a `typeof` or an `import()` with arguments, a constructor type, an intersection read as one part | every type written in it, the bound of an `infer` and the bounds and defaults of a constructor type's type parameters among them |
+| a `this` parameter, of a function, a method, a function type or a call signature, and a type predicate | its type |
+| the type parameters of a function type and of a method of an inline object type, which a `fn` has none of, and those of a construct signature that are its class's | their bounds and defaults |
 | `keyof`, an index or a mapped type the producer can't evaluate | what it is written over |
-| a type parameter's bound that is left out, and the argument for a parameter the IR drops | the bound, the argument |
+| a type parameter's bound that is left out, and the argument for a parameter the IR drops | the bound, the argument; of a bound the IR states, what is read as less inside it |
 | an argument of an alias whose type names that parameter nowhere (a brand), of a recursive alias, of a name that is no type | the argument |
 | an argument a lib's declaration doesn't take, and those of a lib type that reads as `Any` | the argument |
-| a parent that lowers to no parent (`extends Array<M>`), a second class, a parent of a function type, what a class `implements` | the parent |
+| a parent that lowers to no parent (`extends Array<M>`), a second class, a parent of a function type, what a class `implements`, a utility type that can't be evaluated (`extends Omit<M[], "length">`) or whose methods are dropped (`extends Partial<M>`, of an `M` with one) | the parent |
 | a parent, or an arm of a union, that a later pass over the IR leaves out (an interface a class has no member of, a union that makes no enum) | what the declaration named before the pass and doesn't after |
-| a member with a computed key, a call signature, a construct signature of an interface no `var` constructs with, an inline object type with more than properties | its parameters' types and its own |
+| a member with a computed key, a call signature, a construct signature of an interface no `var` constructs with, in any block of a merged declaration and on the static side of a class, and an inline object type with more than properties | its parameters' types and its own, its `this` and the bounds and defaults of its type parameters |
 | an index signature keyed by neither string nor number, construct signatures that return no class or interface | its types |
 
 * What is noted is named as it is written: a value, but for the operand
@@ -4049,11 +4056,16 @@ named it.
   object ? T : never }` makes the `M` of a `Store<M>` a value, though no
   member of `Store` in the IR names `T` as one. A signature's own type
   parameter of the name is not the declaration's.
+* A class or an interface of the input at its arguments is named as the
+  IR's own type would be, each argument as the generic names its
+  parameter: `listener: (this: Emitter<M>, ev: M[K]) => void` in
+  `Emitter<M>`, and `class Sock implements Emitter<SockMap>`, leave
+  `SockMap` the map that `extends Emitter<SockMap>` does.
 * An edge is followed as its declaration is reached: a member's where it
-  is a value, a property's where an index reads it too, a parent's
-  however it is reached. What an interface nothing reaches erases roots
-  nothing: the interface is [kept whole](#reach), and what it names with
-  it.
+  is a value, a property's and what a pass left out where an index reads
+  the declaration too, a parent's however it is reached. What an
+  interface nothing reaches erases roots nothing: the interface is [kept
+  whole](#reach), and what it names with it.
 
   ```ts
   interface HTMLElement { id: string; ownerDocument: Document }
@@ -4064,6 +4076,10 @@ named it.
   ```
 
   Nothing here exists at runtime, so all three are `interface`s.
+* An alias the IR doesn't declare is read in its place at each use,
+  which notes what the alias's type is read without as its own. One no
+  use reads, like any declaration the IR has none of, is as one nothing
+  reaches: what it erased is kept whole.
 * Nothing is noted of a type the IR states: a mapped type over a map the
   producer evaluates (`type Handlers = { [K in keyof EventMap]?: (e:
   EventMap[K]) => void }` is an interface of `EventMap`'s properties),
@@ -4101,10 +4117,10 @@ they name no type is one it can't see: through `any`, `unknown` or
 `object`, through a `typeof` query, which names a value and no type, or
 out of JS the declarations don't describe. What the producer reads less
 precisely than it is written [is noted](#what-the-ir-doesnt-state),
-but for what the parse reads before the lowering does: a call or an
-index signature of a `declare var` static side, a method a utility type
-inherits and an `Extract` by a type wider than its members name what
-they name no longer. An
+but for what the parse reads with no scope at hand to note it by: a
+call signature of an interface that merges into a class, and an
+`Extract` by a type wider than its members, name what they name no
+longer. An
 interface that is indexed somewhere and whose values cross only so is
 reduced wrongly:
 

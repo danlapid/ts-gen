@@ -139,6 +139,59 @@ fn snapshots() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
 }
 
+/// The first declaration of `kept` that `unnoted` has another of, but an
+/// interface that is a `type interface` there.
+fn first_other_difference(
+    kept: &[ts_gen_abi::ir::Decl],
+    unnoted: &[ts_gen_abi::ir::Decl],
+) -> Option<String> {
+    use ts_gen_abi::ir::Decl;
+    if kept.len() != unnoted.len() {
+        let (kept, unnoted) = (kept.len(), unnoted.len());
+        return Some(format!("{kept} declarations are {unnoted}"));
+    }
+    kept.iter().zip(unnoted).find_map(|(x, y)| match (x, y) {
+        _ if x == y => None,
+        (Decl::Namespace(x), Decl::Namespace(y)) if x.name == y.name => {
+            first_other_difference(&x.items, &y.items)
+        }
+        (Decl::Module(x), Decl::Module(y)) if x.spec == y.spec => {
+            first_other_difference(&x.items, &y.items)
+        }
+        (Decl::Class(x), Decl::Class(y)) if x.name == y.name && !x.type_level && y.type_level => {
+            None
+        }
+        _ => Some(format!("{x:?}\n  is {y:?}")),
+    })
+}
+
+/// What the parse notes of a type it reads less of than is written says
+/// which interfaces are values, and nothing else of the IR: each fixture
+/// lowers to the same declarations with nothing noted, but for the
+/// interfaces that are then a `type interface`.
+#[test]
+fn what_the_parse_notes_changes_only_what_is_a_value() {
+    let ir = |text: String| {
+        let headed = |l: &&str| l.starts_with("//");
+        let skip: usize = text.lines().take_while(headed).map(|l| l.len() + 1).sum();
+        ts_gen_abi::text::parse(&text[skip..]).unwrap()
+    };
+    let mut reduced = 0;
+    for snapshot in snapshot_list() {
+        let produce = || produce(&snapshot.fixture, snapshot.to, snapshot.strict);
+        let Ok(kept) = produce() else {
+            continue;
+        };
+        let unnoted = ts_gen::parse::scope::without_unstated(produce);
+        let (kept, unnoted) = (ir(kept), ir(unnoted.unwrap()));
+        let different = first_other_difference(&kept.items, &unnoted.items);
+        assert_eq!(different, None, "{}", snapshot.path.display());
+        reduced += usize::from(kept != unnoted);
+    }
+    // The fixtures have types that are noted, for this to hold of.
+    assert!(reduced > 0);
+}
+
 /// The README's library example, `parse_source` then `lower_with` against
 /// std, gives the IR the CLI's reading of the file does.
 #[test]

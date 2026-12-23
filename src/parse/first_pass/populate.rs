@@ -531,6 +531,9 @@ impl<'a, 'docs> PopulateCtx<'a, 'docs> {
         for tp in &type_params {
             self.scopes.insert_type_param(body_scope, tp.name.clone());
         }
+        self.scopes.note_block(body_scope, dcx.scope, &name);
+        let own = alias.type_parameters.as_deref();
+        crate::parse::types::note_bounds(own, body_scope, self.scopes);
         let target =
             convert_ts_type_scoped(&alias.type_annotation, body_scope, &mut self.parse_ctx());
         declarations.push(dcx.decl(
@@ -569,6 +572,8 @@ impl<'a, 'docs> PopulateCtx<'a, 'docs> {
             parent_scope,
             &mut self.parse_ctx(),
         )?;
+        let own = alias.type_parameters.as_deref();
+        crate::parse::types::note_bounds(own, synth.iface.body_scope, self.scopes);
         if matches!(shape, crate::parse::members::InlineShape::Union(_)) {
             let discriminators =
                 crate::parse::literal_union::detect_discriminators(&synth.branches);
@@ -908,6 +913,8 @@ impl<'a, 'docs> PopulateCtx<'a, 'docs> {
             let mut type_params = convert_type_params(sig.type_parameters.as_ref(), pcx.diag);
             let body_scope =
                 crate::parse::members::create_body_scope(&mut type_params, scope, &mut pcx);
+            let own = sig.type_parameters.as_deref();
+            crate::parse::types::note_bounds(own, body_scope, pcx.scopes);
             let params = crate::parse::types::convert_formal_params_scoped(
                 &sig.params,
                 body_scope,

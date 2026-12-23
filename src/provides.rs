@@ -551,7 +551,7 @@ fn named_alike(
         | TypeRef::Mapped(_)
         | TypeRef::Template { .. }
         | TypeRef::ObjectLiteral(_)
-        | TypeRef::Unresolved(..) => false,
+        | TypeRef::Unresolved(_) => false,
         _ => true,
     }
 }

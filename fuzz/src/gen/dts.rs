@@ -470,7 +470,7 @@ pub fn reordered(src: &mut Source, target: For) -> Reordered {
         g.push(d);
     }
     let to = g.keyed(g.seen(0, [0; 3]), g.items.len());
-    g.erased(0, to);
+    g.erased(0, to, 0);
     let reversed = g.reversed();
     let whole = std::mem::take(&mut g.whole);
     Reordered {
@@ -500,7 +500,7 @@ pub fn featured(src: &mut Source, target: For) -> String {
         g.push(d);
     }
     let to = g.keyed(g.seen(0, [0; 3]), g.items.len());
-    g.erased(0, to);
+    g.erased(0, to, 0);
     g.finish()
 }
 
@@ -538,12 +538,16 @@ pub fn grown(src: &mut Source, target: For, extend: bool) -> (String, String) {
         };
         let (maps, to) = (g.maps.len(), g.keyed(added, g.items.len()));
         // The erased shapes of each part, drawn after those. The first
-        // names a map of the first, and the second any: a map that was
-        // one alone is a value for it, which adds names and takes none.
+        // names a map and a class of the first, and the second any: a
+        // map that was one alone is a value for it, which adds names and
+        // takes none. What the second keys is what the keyed shapes of
+        // its part do.
         let (later, first) = (g.maps.split_off(maps), base);
-        base = g.erased(0, base);
+        let classes = g.classes.split_off(seen.classes);
+        base = g.erased(0, base, 0);
         g.maps.extend(later);
-        g.erased(base, to + base - first);
+        g.classes.extend(classes);
+        g.erased(base, to + base - first, added.keyed[2]);
     }
     (g.text(base), g.text(g.items.len()))
 }
@@ -1760,8 +1764,9 @@ impl Dts<'_, '_> {
 }
 
 /// How many erased shapes there are, one for each place the IR states
-/// less than is written.
-const ERASED: usize = 16;
+/// less than is written, and how many of them there were at first.
+const ERASED: usize = 25;
+const FIRST: usize = 16;
 
 /// The erased shapes (LOWERING.md, "What the IR doesn't state"): a
 /// function, a class or a variable, which exist at runtime, names a map
@@ -1771,16 +1776,25 @@ const ERASED: usize = 16;
 impl Dts<'_, '_> {
     /// Up to two erased shapes, each of a map declared for a keyed
     /// shape, and each of its declarations put somewhere among those of
-    /// `from..to`. Gives `to`, past what was put.
-    fn erased(&mut self, from: usize, mut to: usize) -> usize {
+    /// `from..to`. One that keys a map keys one from `keyed` on. Gives
+    /// `to`, past what was put.
+    fn erased(&mut self, from: usize, mut to: usize, keyed: usize) -> usize {
         for _ in 0..self.src.count(2) {
             if self.maps.is_empty() {
                 break;
             }
             let map = self.src.pick(&self.maps).clone();
             let mut out = Vec::new();
-            let shape = self.src.below(ERASED);
-            self.erasure(shape, &map, &mut out);
+            // The first shapes are drawn by the bytes that drew them when
+            // there were no others, the share of all that is theirs, so
+            // most texts with one are what they were.
+            let draw = self.src.byte() as usize;
+            let kept = 256 * FIRST / ERASED / FIRST * FIRST;
+            let shape = match draw < kept {
+                true => draw % FIRST,
+                false => FIRST + (draw - kept) % (ERASED - FIRST),
+            };
+            self.erasure(shape, &map, keyed, &mut out);
             for decl in out {
                 let at = to - self.src.below(to - from + 1);
                 self.items.insert(at, decl);
@@ -1791,11 +1805,35 @@ impl Dts<'_, '_> {
         to
     }
 
+    /// A class or an interface of the text, at `A` where it takes an
+    /// argument, or `unknown` where it declares none.
+    fn event(&mut self) -> String {
+        match self.classes.is_empty() {
+            true => "unknown".into(),
+            false => match self.src.pick(&self.classes).clone() {
+                (name, true) => format!("{name}<A>"),
+                (name, false) => name,
+            },
+        }
+    }
+
     /// The erased shape `shape` of `map`: what names it, and what that
-    /// is written with.
-    fn erasure(&mut self, shape: usize, map: &Keyed, out: &mut Vec<String>) {
+    /// is written with. One that keys a map keys one from `keyed` on.
+    fn erasure(&mut self, shape: usize, map: &Keyed, keyed: usize, out: &mut Vec<String>) {
         let m = &map.ty;
         let conditional = format!("{m} extends object ? {m} : never");
+        // A second map, another where there is one, named as the first
+        // is.
+        let second = |g: &mut Self| {
+            let others = g.maps.iter().filter(|other| other.ty != *m);
+            let others: Vec<String> = others.map(|other| other.ty.clone()).collect();
+            let n = match others.is_empty() {
+                true => m.clone(),
+                false => g.src.pick(&others).clone(),
+            };
+            g.whole.push(n.clone());
+            n
+        };
         let signature = match shape {
             // A type predicate, and a `this` parameter, a function's and
             // a function type's: dropped.
@@ -1853,7 +1891,7 @@ impl Dts<'_, '_> {
             }
             // A construct signature of an interface no `var` constructs
             // with, and a call signature beside a property: skipped.
-            _ => {
+            14 | 15 => {
                 let (callable, variable) = (self.fresh("Kf"), self.member("w"));
                 let own = self.member("p");
                 out.push(match shape {
@@ -1861,6 +1899,90 @@ impl Dts<'_, '_> {
                     _ => format!("interface {callable} {{ (x: {m}): void; {own}: number; }}"),
                 });
                 out.push(format!("declare const {variable}: {callable};"));
+                return;
+            }
+            // A `this` parameter of a method and of a function that key a
+            // map, this one or another, and read it where an index of it
+            // is read.
+            16 | 17 => {
+                let over = match self.maps.len() > keyed {
+                    true => self.maps[keyed + self.src.below(self.maps.len() - keyed)].clone(),
+                    false => map.clone(),
+                };
+                let result = match gaps::lookup_unread(self, &over) {
+                    true => "void".to_string(),
+                    false => format!("{}[K]", over.ty),
+                };
+                let keys = format!("<K extends keyof {}>", over.ty);
+                if shape == 17 {
+                    format!("{keys}(this: {m}, key: K): {result}")
+                } else {
+                    let (class, method) = (self.fresh("Ke"), self.member("n"));
+                    out.push(format!(
+                        "declare class {class} {{ {method}{keys}(this: {m}, k: K): {result}; }}"
+                    ));
+                    return;
+                }
+            }
+            // A method's `this` parameter beside what its doc comment
+            // states of its result.
+            18 | 19 => {
+                let (class, method) = (self.fresh("Ke"), self.member("n"));
+                let (tag, result) = match shape {
+                    18 => ("@tw-abi u32", "number"),
+                    _ => ("@tw-nullish", "string | null"),
+                };
+                let member = format!(
+                    "{}{method}(this: {m}): {result};",
+                    self.comment(vec![tag.into()])
+                );
+                out.push(block(format!("declare class {class}"), &[member]));
+                return;
+            }
+            // Two arms of one union, each read as less: conditionals,
+            // and function types with a `this` parameter.
+            20 => {
+                let n = second(self);
+                format!("(x: ({conditional}) | ({n} extends object ? {n} : never)): void")
+            }
+            21 => {
+                let n = second(self);
+                format!("(x: string | ((this: {m}) => void) | ((this: {n}) => void)): void")
+            }
+            // A construct and a call signature in another block of an
+            // interface than its property's: the variable is at times
+            // left out of the second, an interface nothing reaches.
+            22 | 23 => {
+                let (callable, own) = (self.fresh("Kf"), self.member("p"));
+                out.push(format!("interface {callable} {{ {own}: string }}"));
+                let valued = match shape {
+                    22 => {
+                        out.push(format!(
+                            "interface {callable} {{ new (x: {m}): {callable} }}"
+                        ));
+                        true
+                    }
+                    _ => {
+                        let method = self.member("q");
+                        out.push(format!(
+                            "interface {callable} {{ (x: {m}): void; {method}(): void }}"
+                        ));
+                        self.src.flip()
+                    }
+                };
+                if valued {
+                    let variable = self.member("w");
+                    out.push(format!("declare const {variable}: {callable};"));
+                }
+                return;
+            }
+            // An alias nothing names, of a union the IR declares an enum
+            // for, with a `this` parameter in an arm.
+            _ => {
+                let (alias, event) = (self.fresh("Kl"), self.event());
+                out.push(format!(
+                    "type {alias} = string | ((this: {m}, ev: {event}) => void);"
+                ));
                 return;
             }
         };

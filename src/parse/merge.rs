@@ -86,6 +86,7 @@ pub fn convert_construct_signature(
     let mut type_params =
         crate::parse::types::convert_type_params(ctor.type_parameters.as_ref(), ctx.diag);
     let scope = crate::parse::members::create_body_scope(&mut type_params, parent_scope, ctx);
+    crate::parse::types::note_bounds(ctor.type_parameters.as_deref(), scope, ctx.scopes);
     let mut params = convert_formal_params_scoped(&ctor.params, scope, ctx);
     let (doc, info) = match ctx.docs.info_for_span(ctor.span.start) {
         Some((d, i)) => (Some(d), i),
@@ -122,7 +123,10 @@ pub fn extract_var_members(
             TSSignature::TSPropertySignature(prop) => {
                 let js_name = match property_key_name(&prop.key) {
                     Some(name) => name,
-                    None => continue,
+                    None => {
+                        crate::parse::types::note_member(member, parent_scope, ctx.scopes);
+                        continue;
+                    }
                 };
                 if js_name == "prototype" {
                     continue;
@@ -164,7 +168,10 @@ pub fn extract_var_members(
             TSSignature::TSMethodSignature(method) => {
                 let js_name = match property_key_name(&method.key) {
                     Some(name) => name,
-                    None => continue,
+                    None => {
+                        crate::parse::types::note_member(member, parent_scope, ctx.scopes);
+                        continue;
+                    }
                 };
                 let (doc, info) = match ctx.docs.info_for_span(method.span.start) {
                     Some((d, i)) => (Some(d), i),
@@ -174,6 +181,8 @@ pub fn extract_var_members(
                 let mut type_params =
                     convert_type_params(method.type_parameters.as_ref(), ctx.diag);
                 let body_scope = create_body_scope(&mut type_params, parent_scope, ctx);
+                let own = method.type_parameters.as_deref();
+                crate::parse::types::note_bounds(own, body_scope, ctx.scopes);
                 let params = convert_formal_params_scoped(&method.params, body_scope, ctx);
                 let return_type = method
                     .return_type
@@ -192,10 +201,12 @@ pub fn extract_var_members(
                 }));
             }
             TSSignature::TSCallSignatureDeclaration(_) => {
+                crate::parse::types::note_member(member, parent_scope, ctx.scopes);
                 ctx.diag
                     .warn("Call signatures on a class static side are not supported");
             }
             TSSignature::TSIndexSignature(_) => {
+                crate::parse::types::note_member(member, parent_scope, ctx.scopes);
                 ctx.diag
                     .warn("Index signatures on a class static side are not supported");
             }

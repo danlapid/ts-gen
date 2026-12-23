@@ -550,6 +550,7 @@ fn settle_reach(
         let names = match &u.names {
             Unnamed::Decl(loc) => ErasedName::Decl(loc.clone()),
             Unnamed::Param(name) => ErasedName::Param(name.clone()),
+            Unnamed::Type(ty) => ErasedName::Type(ty.clone()),
             Unnamed::Path(path, place) => {
                 let cx = Context {
                     module: place.module.as_deref(),
@@ -1171,6 +1172,11 @@ pub(crate) struct Lowerer<'a> {
     /// What the types the IR states less than was written of named, by
     /// the declaration each was a type of ([`Lowerer::unstated`]).
     unstated: IndexSet<types::Unstated>,
+    /// What the parse read less of than was written, those of each alias
+    /// by their places in it, and the aliases a use read the type of.
+    noted: std::rc::Rc<Vec<types::Noted>>,
+    alias_notes: HashMap<TypeId, Vec<usize>>,
+    alias_read: HashSet<TypeId>,
     /// The `Record` interfaces referenced, by name.
     records: indexmap::IndexSet<&'static str>,
     /// The key parameters of the signature being lowered as written.
@@ -1268,6 +1274,7 @@ impl<'a> Lowerer<'a> {
         left_out: &'a LeftOut,
     ) -> Self {
         let lib_types = lib_types(&opts.with);
+        let noted = types::noted(gctx);
         Lowerer {
             module,
             gctx,
@@ -1303,6 +1310,19 @@ impl<'a> Lowerer<'a> {
             nowhere: indexmap::IndexSet::new(),
             requires_nothing: Vec::new(),
             unstated: IndexSet::new(),
+            alias_notes: {
+                let mut by_alias: HashMap<TypeId, Vec<usize>> = HashMap::new();
+                for (at, note) in noted.iter().enumerate() {
+                    let alias =
+                        |id: &TypeId| matches!(gctx.get_type(*id).kind, TypeKind::TypeAlias(_));
+                    if let Some(id) = note.block.filter(alias) {
+                        by_alias.entry(id).or_default().push(at);
+                    }
+                }
+                by_alias
+            },
+            noted: std::rc::Rc::new(noted),
+            alias_read: HashSet::new(),
             records: Default::default(),
             keyed: Vec::new(),
             lib_written: lib_written(&opts.with, &lib_types),
@@ -2134,10 +2154,12 @@ impl<'a> Lowerer<'a> {
         let key = |l: &Location| (l.module.clone(), l.path.clone());
         left.sort_by_key(|(holder, named)| (holder.as_ref().map(key), key(named)));
         for (holder, named) in left {
-            use ts_gen_abi::reach::{KEYED, PROPS, VALUE};
+            use ts_gen_abi::reach::{PROPS, VALUE};
+            // Not where the holder is keyed alone, which reads no type
+            // of it.
             self.unstated.insert(types::Unstated {
                 holder,
-                when: VALUE | KEYED | PROPS,
+                when: VALUE | PROPS,
                 how: VALUE,
                 names: types::Unnamed::Decl(named),
             });

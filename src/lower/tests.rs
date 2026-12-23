@@ -11125,3 +11125,232 @@ fn what_a_provides_file_names_where_a_value_is_typed_is_a_value() {
         "{text}"
     );
 }
+
+/// What the parse notes of a type it reads less of than was written
+/// changes which interfaces are values, and nothing else of the IR.
+#[test]
+fn what_is_read_less_of_changes_nothing_else_of_the_ir() {
+    let lowers_alike = |with: &str, without: &str| {
+        let m = "interface M { a: string } interface Ev { type: string }
+                 interface Map2 { a: Ev; b: M }\n";
+        assert_eq!(
+            ir(&format!("{m}{with}")),
+            ir(&format!("{m}{without}")),
+            "{with}"
+        );
+    };
+    // A keyed result, a made-up name and an intersection's parts.
+    lowers_alike(
+        "declare class C { g<K extends keyof Map2>(this: M, k: K): Map2[K]; }",
+        "declare class C { g<K extends keyof Map2>(k: K): Map2[K]; }",
+    );
+    lowers_alike(
+        "declare function g<K extends keyof Map2>(this: M, k: K): Map2[K];",
+        "declare function g<K extends keyof Map2>(k: K): Map2[K];",
+    );
+    lowers_alike(
+        "declare class C { m(this: M): Promise<{ a: string }>; n(): Promise<{ a: string }>; }",
+        "declare class C { m(): Promise<{ a: string }>; n(): Promise<{ a: string }>; }",
+    );
+    lowers_alike(
+        "declare class C { m(this: M): string | null; test(x: unknown): x is M; }",
+        "declare class C { m(): string | null; test(x: unknown): boolean; }",
+    );
+    let text = ir("interface M { a: string } interface Ev { type: string }
+         declare function f(x: (new () => M) & Ev): void;");
+    assert_lines(&text, &["f(x: Any) throws;"]);
+
+    // A tag of a side file and of `--attr` is on the member all the same.
+    let m = "interface M { a: string }\n";
+    let with = format!(
+        "{m}declare class C {{ size(this: M): number; maybe(this: M): string | null; }}
+         declare function f(this: M): number;"
+    );
+    let without = format!(
+        "{m}declare class C {{ size(): number; maybe(): string | null; }}
+         declare function f(): number;"
+    );
+    let side = "declare class C {
+           /** @tw-abi u32 */ size(): number;
+           /** @tw-nullish */ maybe(): string | null;
+         }
+         /** @tw-abi u32 */
+         declare function f(): number;";
+    let annotated = ir_annotated(&with, side).unwrap();
+    assert_eq!(annotated, ir_annotated(&without, side).unwrap());
+    assert_lines(
+        &annotated,
+        &["  size(): u32 throws;", "  maybe(): str? throws;"],
+    );
+    let attrs = ["C.size=abi(u32)", "f=abi(u32)"];
+    assert_eq!(
+        ir_attr(&with, &attrs).unwrap(),
+        ir_attr(&without, &attrs).unwrap()
+    );
+
+    // A function `--provides` exports with a `this` parameter.
+    let provides = |f: &str| ir_providing("interface M { a: string }", f);
+    assert_eq!(
+        provides("export function f(this: M): Promise<number>;"),
+        provides("export function f(): Promise<number>;")
+    );
+}
+
+/// [`whole_beside_std`], of each of `erased`: those that leave `M` a map.
+fn reduced_of<'a>(erased: &[&'a str]) -> Vec<&'a str> {
+    let reduced = erased.iter().filter(|rest| !whole_beside_std(rest));
+    reduced.copied().collect()
+}
+
+#[test]
+fn an_erased_type_of_an_alias_or_a_union_is_followed() {
+    assert_eq!(
+        reduced_of(&[
+            // An alias that lowers to an enum, and one that isn't lowered.
+            "type Listener = string | ((this: M, ev: E) => void);",
+            "type G = M extends object ? M : never;",
+        ]),
+        [""; 0]
+    );
+    let opts = Options {
+        roots: vec!["Listener".into()],
+        ..Options::default()
+    };
+    let text = ir_with(
+        "interface E { type: string; } interface M { a: E; }
+         declare function k<K extends keyof M>(k: K): void;
+         type Listener = string | ((this: M, ev: E) => void);",
+        &opts,
+    );
+    assert!(text.contains("\ninterface M {\n  @js(object"), "{text}");
+}
+
+#[test]
+fn two_erased_types_that_read_alike_each_name_what_they_name() {
+    let n = "interface N { b: E } declare function kn<K extends keyof N>(k: K): void;";
+    let erased = [
+        "declare function f(x: (N extends object ? N : never) | (M extends object ? M : never)): void;",
+        "declare function f(x: (new () => N) | (new () => M)): void;",
+        "declare function f(x: string | ((this: N) => void) | ((this: M) => void)): void;",
+        "declare function f(x: (new () => N) & (new () => M)): void;",
+        "declare function f(x: Array<new () => N> | Array<new () => M>): void;",
+        "interface F { (x: unknown): x is N } interface F { (x: unknown): x is M }
+         declare const f: F;",
+    ];
+    let erased: Vec<String> = erased.iter().map(|e| format!("{n} {e}")).collect();
+    let erased: Vec<&str> = erased.iter().map(String::as_str).collect();
+    assert_eq!(reduced_of(&erased), [""; 0]);
+}
+
+#[test]
+fn a_member_the_parse_drops_is_a_value_of_its_declaration_in_any_block() {
+    assert_eq!(
+        reduced_of(&[
+            "interface F { a: string } interface F { new (x: M): F } declare const f: F;",
+            "declare const sym: unique symbol;
+             interface F { a: string } interface F { [sym]: M } declare const f: F;",
+            "declare const sym: unique symbol;
+             interface F { a(): string } interface F { [sym](): M; b(): void }
+             declare const f: F;",
+            "interface F { a: string } interface F { (x: M): void; m(): void }
+             declare const f: F;",
+            // The static side of a class, named and written inline.
+            "interface X { id: string }
+             interface XConstructor { new(): X; (x: M): X; readonly prototype: X }
+             declare var X: XConstructor;",
+            "declare const sym: unique symbol; interface X { id: string }
+             declare var X: { prototype: X; new(): X; [sym]: M };",
+            "interface X { id: string }
+             declare var X: { prototype: X; new(): X; (x: M): X; };",
+            "interface X { id: string }
+             declare var X: { prototype: X; new(): X; [k: string]: M; };",
+            "declare const sym: unique symbol; interface X { id: string }
+             interface XConstructor { new(): X; readonly prototype: X; [sym]: M }
+             declare var X: XConstructor;",
+            "declare const sym: unique symbol; interface X { id: string }
+             interface XConstructor { new(): X; readonly prototype: X; [sym](): M }
+             declare var X: XConstructor;",
+            "interface X { id: string }
+             interface XConstructor { new(): X; readonly prototype: X; <T extends M>(x: T): X }
+             declare var X: XConstructor;",
+        ]),
+        [""; 0]
+    );
+}
+
+#[test]
+fn what_a_signature_read_as_less_is_written_with_is_a_value() {
+    assert_eq!(
+        reduced_of(&[
+            // A bound, a default and a `this` of a signature that is
+            // dropped, or read without its type parameters.
+            "declare function f(cb: <T extends M>(x: T) => void): void;",
+            "declare function f(cb: <T = M>(x: T) => void): void;",
+            "declare function f(): { m(this: M): void };",
+            "declare function f(): { m<T extends M>(x: T): void };",
+            "interface I { <T extends M>(x: T): void; b: string } declare const i: I;",
+            "interface I { (this: M): void; b: string } declare const i: I;",
+            "declare function f(x: new <T extends M>() => T): void;",
+            "declare const v: { m<T extends M>(x: T): void }[\"m\"];",
+            "declare const v: { m(this: M): void; n: string };",
+            // A construct signature's type parameter that is the class's.
+            "interface X<T> { id: T }
+             interface XConstructor { new <T extends M>(x: T): X<T>; readonly prototype: X<any> }
+             declare var X: XConstructor;",
+            "interface X<T> { id: T }
+             declare var X: { new <T extends M>(x: T): X<T>; prototype: X<any> };",
+            "interface X<T> { id: T }
+             declare var X: { new <T extends M = M>(x: T): X<T>; prototype: X<any> };",
+            "declare function v<T>(x: T extends (infer U extends M) ? U : never): void;",
+            // A parent that is evaluated to nothing.
+            "interface L extends Omit<M[], \"length\"> { extra: string }
+             declare function v(): L;",
+            "interface L extends Omit<M, never>, Pick<M[], \"length\"> { }
+             declare function v(): L;",
+            // A method of what a parent is evaluated from.
+            "interface M2 { m(): M; a: string }
+             declare function k2<K extends keyof M2>(k: K): void;
+             interface L extends Partial<M2> { extra: string }
+             declare function v(): L;",
+        ]),
+        [""; 0]
+    );
+}
+
+/// An erased type that is a generic of the input at its arguments names
+/// each as the generic names its parameter.
+#[test]
+fn an_argument_of_an_erased_generic_is_named_as_its_parameter_is() {
+    let reduced = |rest: &str| {
+        let text = ir(&format!(
+            "interface Ev {{ type: string }} interface SockMap {{ open: Ev }}\n{rest}"
+        ));
+        let reduced = text.contains("\ntype interface SockMap {");
+        assert!(reduced || text.contains("\ninterface SockMap {"), "{text}");
+        reduced
+    };
+    let emitter = |this: &str| {
+        format!(
+            "declare class Emitter<M extends Record<string, Ev>> {{
+               on<K extends keyof M>(type: K, listener: ({this}ev: M[K]) => void): void;
+             }}"
+        )
+    };
+    let sock = "on<K extends keyof SockMap>(type: K, listener: (ev: SockMap[K]) => void): void;";
+    // A `this` that is the class at its own parameter, and a parent the
+    // class implements.
+    assert!(reduced(&format!(
+        "{} declare class Sock extends Emitter<SockMap> {{ }}",
+        emitter("this: Emitter<M>, ")
+    )));
+    assert!(reduced(&format!(
+        "{} declare class Sock implements Emitter<SockMap> {{ {sock} }}",
+        emitter("")
+    )));
+    // One that names its parameter where a value is typed has it a value.
+    assert!(!reduced(&format!(
+        "declare class Holder<M> {{ held: M; }} {}
+         declare class Sock implements Emitter<SockMap> {{ {sock} take(this: Holder<SockMap>): void; }}",
+        emitter("")
+    )));
+}

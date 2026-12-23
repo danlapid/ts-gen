@@ -937,7 +937,6 @@ impl<'a> Lowerer<'a> {
                 .iter()
                 .all(|m| self.holds_value(m, scope, depth)),
             TypeRef::Intersection(ts) => ts.iter().all(|m| self.holds_value(m, scope, depth)),
-            TypeRef::ReadAs { reads, .. } => self.holds_value(reads, scope, depth),
             TypeRef::Reference { segments, .. } => {
                 if let [name] = segments.as_slice() {
                     let binding = self.gctx.scopes.resolve_binding(scope, name);
@@ -1671,6 +1670,11 @@ impl<'a> Lowerer<'a> {
                             .zip(&c.type_params)
                             .all(|(a, p)| *a == TypeRef::ident(&p.name)) =>
                     {
+                        // The class's own bounds are the IR's, not what
+                        // these are bounded and defaulted by.
+                        let written = c.type_params.iter();
+                        let written = written.flat_map(|p| p.constraint.iter().chain(&p.default));
+                        self.unstated(written, &cx);
                         let mut subst = (*cx.subst).clone();
                         for (p, t) in c.type_params.iter().zip(&this.args) {
                             subst.insert(p.name.clone(), t.clone());
@@ -2102,6 +2106,11 @@ impl<'a> Lowerer<'a> {
                     .zip(&f.type_params)
                     .all(|(a, p)| *a == TypeRef::ident(&p.name))
             {
+                // They are the type's own, whose bounds the IR has: not
+                // what these are bounded and defaulted by.
+                let written = f.type_params.iter();
+                let written = written.flat_map(|p| p.constraint.iter().chain(&p.default));
+                self.unstated(written, &cx);
                 let mut subst = (*cx.subst).clone();
                 for (p, t) in f.type_params.iter().zip(&args) {
                     subst.insert(p.name.clone(), t.clone());
@@ -2348,7 +2357,6 @@ impl<'a> Lowerer<'a> {
         cx: &Tcx,
     ) -> Vec<Overload> {
         let cx = &cx.owning(tparams);
-        let ret = ret.map(|r| self.read(r, &cx.returned()));
         let keyed = match form {
             Form::Method(_) => self.keyed_sig(&sig, ret, cx),
             _ => None,

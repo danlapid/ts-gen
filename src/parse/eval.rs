@@ -106,7 +106,7 @@ pub(crate) fn evaluate_types(gctx: &mut GlobalContext, module: &mut Module) {
         .collect();
 
     let diag = std::mem::take(&mut gctx.diagnostics);
-    let (rewritten, synths, diag, projections, keyed) = {
+    let (rewritten, synths, diag, projections, keyed, unstated) = {
         let mut eval = Eval {
             gctx,
             params_of,
@@ -126,6 +126,7 @@ pub(crate) fn evaluate_types(gctx: &mut GlobalContext, module: &mut Module) {
             owner: None,
             said: None,
             keyed: Vec::new(),
+            unstated: Vec::new(),
         };
         let mut rewritten = Vec::new();
         for id in ids {
@@ -156,8 +157,12 @@ pub(crate) fn evaluate_types(gctx: &mut GlobalContext, module: &mut Module) {
             eval.diag,
             eval.projections,
             eval.keyed,
+            eval.unstated,
         )
     };
+    for (scope, ty) in unstated {
+        gctx.scopes.note_unstated(scope, [ty]);
+    }
     for ((scope, position), ty) in keyed {
         gctx.scopes.note_keyed(scope, position, ty);
     }
@@ -402,6 +407,9 @@ struct Eval<'g> {
     /// The types as written that index by a key parameter
     /// ([`crate::parse::scope::ScopeArena::keyed`]).
     keyed: Vec<((ScopeId, usize), TypeRef)>,
+    /// The types read as less than they say, or as nothing, each by the
+    /// scope it is written in (`ScopeArena::unstated`).
+    unstated: Vec<(ScopeId, TypeRef)>,
 }
 
 const MAX_DEPTH: u32 = 64;
@@ -626,6 +634,14 @@ impl<'g> Eval<'g> {
         }
     }
 
+    /// [`fallback`], with what erases noted as written in `scope`.
+    fn fallback(&mut self, ty: &TypeRef, scope: ScopeId) -> TypeRef {
+        let mut erased = Vec::new();
+        let approx = fallback(ty, &mut erased);
+        self.unstated.extend(erased.into_iter().map(|t| (scope, t)));
+        approx
+    }
+
     /// Rewrite one type at a use site. The destination scope is the use
     /// site's own, and a result named by a reference is materialised under
     /// that reference's spelling.
@@ -640,7 +656,7 @@ impl<'g> Eval<'g> {
                 *ty = result;
             }
             None => {
-                let approx = fallback(ty);
+                let approx = self.fallback(ty, scope);
                 if let Some(why) = not_evaluated(ty, &approx) {
                     self.diag.warn(why);
                 }
@@ -695,7 +711,7 @@ impl<'g> Eval<'g> {
         let mut env = Env::default();
         for p in &alias.type_params {
             let Some(bound) = &p.constraint else {
-                alias.target = fallback(&alias.target);
+                alias.target = self.fallback(&alias.target, scope);
                 return None;
             };
             env = env.bind(p.name.clone(), bound.clone(), scope, Env::default());
@@ -732,7 +748,7 @@ impl<'g> Eval<'g> {
         let Some(result) = self.eval(&alias.target, scope, &env, scope, &alias.name, place) else {
             // A generic alias evaluates at each instantiation; its own
             // declaration erasing is expected and codegen reports it.
-            let approx = fallback(&alias.target);
+            let approx = self.fallback(&alias.target, scope);
             if alias.type_params.is_empty() {
                 if let Some(why) = not_evaluated(&alias.target, &approx) {
                     self.diag.warn(why);
@@ -776,8 +792,17 @@ impl<'g> Eval<'g> {
                 body_scope,
                 place,
             ) {
-                Some(props) => flattened.extend(props),
+                Some(props) => {
+                    // Its methods are dropped below.
+                    if props.iter().any(|p| p.method) {
+                        self.unstated
+                            .push((heritage.scope, heritage.type_ref.clone()));
+                    }
+                    flattened.extend(props)
+                }
                 None => {
+                    self.unstated
+                        .push((heritage.scope, heritage.type_ref.clone()));
                     self.diag.warn(format!(
                         "`{}` in the extends of `{}` could not be evaluated, ignored",
                         heritage.type_ref.format_ts(),
@@ -848,7 +873,6 @@ impl<'g> Eval<'g> {
             | TypeRef::ObjectLiteral(_)
             | TypeRef::Template { .. } => true,
             TypeRef::Array(e) => self.needs_eval(e, scope),
-            TypeRef::ReadAs { reads, .. } => self.needs_eval(reads, scope),
             TypeRef::Union(u) => u.members().iter().any(|m| self.needs_eval(m, scope)),
             TypeRef::Intersection(v) | TypeRef::Tuple(v) => {
                 v.iter().any(|m| self.needs_eval(m, scope))
@@ -1141,10 +1165,6 @@ impl<'g> Eval<'g> {
                     .collect::<Option<Vec<_>>>()?;
                 return self.synth_dict(props, hint, false, dest, place);
             }
-            TypeRef::ReadAs { reads, held } => TypeRef::ReadAs {
-                reads: Box::new(self.eval(reads, scope, env, dest, hint, place)?),
-                held: held.clone(),
-            },
             other => other.clone(),
         })
     }
@@ -1822,7 +1842,7 @@ impl<'g> Eval<'g> {
                     if !props.iter().any(|p| p.js_name == m.js_name) {
                         props.push(Prop {
                             js_name: m.js_name.clone(),
-                            type_ref: TypeRef::unresolved("method", []),
+                            type_ref: TypeRef::Unresolved("method".into()),
                             optional: m.optional,
                             readonly: true,
                             doc: m.doc.clone(),
@@ -2555,7 +2575,6 @@ pub(crate) fn each_type(ty: &TypeRef, f: &mut impl FnMut(&TypeRef)) {
             m.value.iter().for_each(|v| each_type(v, f));
         }
         TypeRef::ObjectLiteral(props) => props.iter().for_each(|p| each_type(&p.type_ref, f)),
-        TypeRef::ReadAs { reads, .. } => each_type(reads, f),
         _ => {}
     }
 }
@@ -2610,36 +2629,47 @@ fn without_readonly(ty: &TypeRef) -> TypeRef {
 }
 
 /// The lowering a type had before evaluation existed, for one that can't
-/// be evaluated: a utility is its first argument, the rest erase.
-fn fallback(ty: &TypeRef) -> TypeRef {
+/// be evaluated: a utility is its first argument, the rest erase. What
+/// erases is put in `erased`, each type as it was written.
+fn fallback(ty: &TypeRef, erased: &mut Vec<TypeRef>) -> TypeRef {
+    fn each(ts: &[TypeRef], erased: &mut Vec<TypeRef>) -> Vec<TypeRef> {
+        ts.iter().map(|t| fallback(t, erased)).collect()
+    }
     match ty {
         TypeRef::Reference {
             segments,
             generic_args,
         } => {
             if segments.len() == 1 && Utility::parse(&segments[0]).is_some() {
-                let first = generic_args.first().map_or(TypeRef::Object, fallback);
-                return TypeRef::read_as(first, generic_args.iter().skip(1).cloned());
+                erased.extend(generic_args.iter().skip(1).cloned());
+                let first = generic_args.first();
+                return first.map_or(TypeRef::Object, |t| fallback(t, erased));
             }
             TypeRef::Reference {
                 segments: segments.clone(),
-                generic_args: generic_args.iter().map(fallback).collect(),
+                generic_args: each(generic_args, erased),
             }
         }
-        TypeRef::Array(e) => TypeRef::Array(Box::new(fallback(e))),
-        TypeRef::Union(u) => TypeRef::union(u.members().iter().map(fallback)),
-        TypeRef::Intersection(v) => simplify_intersection(v.iter().map(fallback).collect()),
-        TypeRef::Tuple(v) => TypeRef::Tuple(v.iter().map(fallback).collect()),
-        // Each holds the type it was, for what that names.
-        TypeRef::KeyOf(_) => TypeRef::unresolved("keyof", [ty.clone()]),
-        TypeRef::IndexedAccess(..) => TypeRef::unresolved("indexed access type", [ty.clone()]),
-        TypeRef::Mapped(_) => TypeRef::unresolved("mapped type", [ty.clone()]),
+        TypeRef::Array(e) => TypeRef::Array(Box::new(fallback(e, erased))),
+        TypeRef::Union(u) => TypeRef::union(each(u.members(), erased)),
+        TypeRef::Intersection(v) => simplify_intersection(each(v, erased)),
+        TypeRef::Tuple(v) => TypeRef::Tuple(each(v, erased)),
+        TypeRef::KeyOf(_) | TypeRef::IndexedAccess(..) | TypeRef::Mapped(_) => {
+            erased.push(ty.clone());
+            TypeRef::Unresolved(
+                match ty {
+                    TypeRef::KeyOf(_) => "keyof",
+                    TypeRef::IndexedAccess(..) => "indexed access type",
+                    _ => "mapped type",
+                }
+                .into(),
+            )
+        }
         TypeRef::Template { .. } => TypeRef::String,
-        TypeRef::ObjectLiteral(_) => TypeRef::read_as(TypeRef::Object, [ty.clone()]),
-        TypeRef::ReadAs { reads, held } => TypeRef::ReadAs {
-            reads: Box::new(fallback(reads)),
-            held: held.clone(),
-        },
+        TypeRef::ObjectLiteral(_) => {
+            erased.push(ty.clone());
+            TypeRef::Object
+        }
         other => other.clone(),
     }
 }
@@ -3010,7 +3040,7 @@ mod tests {
         let TypeKind::TypeAlias(loose) = kind(&gctx, &module, "Loose") else {
             panic!("Loose should stay an alias");
         };
-        assert!(matches!(loose.target, TypeRef::Unresolved(..)));
+        assert!(matches!(loose.target, TypeRef::Unresolved(_)));
     }
 
     #[test]
@@ -3055,7 +3085,7 @@ mod tests {
         );
         assert!(matches!(
             param_type(&gctx, &module, "f", 1),
-            TypeRef::Unresolved(..)
+            TypeRef::Unresolved(_)
         ));
         assert_eq!(param_type(&gctx, &module, "f", 2), &TypeRef::ident("T"));
         let rendered = gctx.diagnostics.render(false);
