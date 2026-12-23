@@ -626,6 +626,14 @@ impl ScopeArena {
         Some((owner, self.erased_bounds.get(&(owner, name.to_string()))?))
     }
 
+    /// The `keyof` bounds of the erased type parameters `scope` declares.
+    pub fn key_bounds(&self, scope: ScopeId) -> impl Iterator<Item = &crate::ir::TypeRef> {
+        let bounds = self.erased_bounds.iter();
+        let declared = bounds.filter(move |((owner, _), _)| *owner == scope);
+        let bounds = declared.map(|(_, bound)| bound);
+        bounds.filter(|bound| matches!(bound, crate::ir::TypeRef::KeyOf(_)))
+    }
+
     /// Bind `type_params` in `scope`. Parameters that erase to a primitive
     /// (see [`crate::ir::TypeParam::erasure`]) are bound as that primitive
     /// and removed from the list, so the owning declaration is emitted
