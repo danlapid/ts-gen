@@ -55,10 +55,14 @@ fn directives(fixture: &Path) -> Directives {
                     .opts
                     .bounds
                     .extend(args.next().map(|b| ts_gen::lower::parse_bound(b).unwrap())),
+                "--root" => d.opts.roots.extend(args.next().map(Into::into)),
                 other => d.generator.push(other.into()),
             }
         }
     }
+    // A declaration the generator is told to export by name is a root.
+    let exported = ts_gen::input::exported_names(&d.generator);
+    d.opts.roots.extend(exported);
     d
 }
 

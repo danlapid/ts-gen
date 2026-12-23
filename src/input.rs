@@ -10,6 +10,35 @@ use walkdir::WalkDir;
 use crate::context::GlobalContext;
 use crate::ir::Module;
 
+/// The declarations a generator's arguments `--export` by name: each
+/// value of `--export` or `-E` that is no file, a file standing for the
+/// globals it declares. One that names a module names no declaration.
+pub fn exported_names<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut exporting = false;
+    for arg in args {
+        let arg = arg.as_ref().to_string_lossy();
+        let value = match arg.strip_prefix("--export=") {
+            Some(value) => value,
+            None if arg == "--export" || arg == "-E" => {
+                exporting = true;
+                continue;
+            }
+            None if arg.starts_with("-E") => arg[2..].trim_start_matches('='),
+            None if arg.starts_with('-') => {
+                exporting = false;
+                continue;
+            }
+            None if exporting => &arg[..],
+            None => continue,
+        };
+        if !std::path::Path::new(value).exists() {
+            out.push(value.to_string());
+        }
+    }
+    out
+}
+
 /// The `.d.ts` files `paths` name: each file as given, and every `.d.ts`
 /// under each directory.
 pub fn resolve_input_files(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -136,6 +165,30 @@ pub fn file_globals(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_export_names_a_declaration_where_it_is_no_file() {
+        let here = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
+        let args = [
+            "--mono",
+            "--export",
+            here,
+            "Request",
+            "ns.Map",
+            "--fallible",
+            "x",
+        ];
+        assert_eq!(exported_names(&args), ["Request", "ns.Map"]);
+        let args = [
+            &format!("--export={here}"),
+            "--export=A",
+            "-EB",
+            "-E=C",
+            "-E",
+            "D",
+        ];
+        assert_eq!(exported_names(&args), ["A", "B", "C", "D"]);
+    }
 
     #[test]
     fn a_stray_tag_is_an_error_of_where_it_is_written() {

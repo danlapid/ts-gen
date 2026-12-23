@@ -107,47 +107,9 @@ extern "C" {
 }
 #[wasm_bindgen(experimental_generic_mono)]
 extern "C" {
-    # [wasm_bindgen (extends = Object , is_type_of = JsValue :: is_object)]
+    # [wasm_bindgen (is_type_of = | _ | false)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub type WorkerGlobalScopeEventMap;
-    #[wasm_bindgen(method, getter)]
-    pub fn fetch(this: &WorkerGlobalScopeEventMap) -> FetchEvent;
-    #[wasm_bindgen(method, setter)]
-    pub fn set_fetch(this: &WorkerGlobalScopeEventMap, val: &FetchEvent);
-    #[wasm_bindgen(method, getter)]
-    pub fn scheduled(this: &WorkerGlobalScopeEventMap) -> ScheduledEvent;
-    #[wasm_bindgen(method, setter)]
-    pub fn set_scheduled(this: &WorkerGlobalScopeEventMap, val: &ScheduledEvent);
-    #[wasm_bindgen(method, getter)]
-    pub fn queue(this: &WorkerGlobalScopeEventMap) -> QueueEvent;
-    #[wasm_bindgen(method, setter)]
-    pub fn set_queue(this: &WorkerGlobalScopeEventMap, val: &QueueEvent);
-    #[wasm_bindgen(method, getter)]
-    pub fn unhandledrejection(this: &WorkerGlobalScopeEventMap) -> PromiseRejectionEvent;
-    #[wasm_bindgen(method, setter)]
-    pub fn set_unhandledrejection(this: &WorkerGlobalScopeEventMap, val: &PromiseRejectionEvent);
-    #[wasm_bindgen(method, getter)]
-    pub fn rejectionhandled(this: &WorkerGlobalScopeEventMap) -> PromiseRejectionEvent;
-    #[wasm_bindgen(method, setter)]
-    pub fn set_rejectionhandled(this: &WorkerGlobalScopeEventMap, val: &PromiseRejectionEvent);
-}
-impl WorkerGlobalScopeEventMap {
-    #[doc = " Construct a new [`WorkerGlobalScopeEventMap`]."]
-    pub fn new(
-        fetch: &FetchEvent,
-        scheduled: &ScheduledEvent,
-        queue: &QueueEvent,
-        unhandledrejection: &PromiseRejectionEvent,
-        rejectionhandled: &PromiseRejectionEvent,
-    ) -> WorkerGlobalScopeEventMap {
-        let inner: WorkerGlobalScopeEventMap = JsCast::unchecked_into(js_sys::Object::new());
-        inner.set_fetch(fetch);
-        inner.set_scheduled(scheduled);
-        inner.set_queue(queue);
-        inner.set_unhandledrejection(unhandledrejection);
-        inner.set_rejectionhandled(rejectionhandled);
-        inner
-    }
 }
 #[wasm_bindgen(experimental_generic_mono)]
 extern "C" {
@@ -23274,41 +23236,9 @@ impl From<CloseEventInit> for CloseEventInitBuilder {
 }
 #[wasm_bindgen(experimental_generic_mono)]
 extern "C" {
-    # [wasm_bindgen (extends = Object , is_type_of = JsValue :: is_object)]
+    # [wasm_bindgen (is_type_of = | _ | false)]
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub type WebSocketEventMap;
-    #[wasm_bindgen(method, getter)]
-    pub fn close(this: &WebSocketEventMap) -> CloseEvent;
-    #[wasm_bindgen(method, setter)]
-    pub fn set_close(this: &WebSocketEventMap, val: &CloseEvent);
-    #[wasm_bindgen(method, getter)]
-    pub fn message(this: &WebSocketEventMap) -> MessageEvent;
-    #[wasm_bindgen(method, setter)]
-    pub fn set_message(this: &WebSocketEventMap, val: &MessageEvent);
-    #[wasm_bindgen(method, getter)]
-    pub fn open(this: &WebSocketEventMap) -> Event;
-    #[wasm_bindgen(method, setter)]
-    pub fn set_open(this: &WebSocketEventMap, val: &Event);
-    #[wasm_bindgen(method, getter)]
-    pub fn error(this: &WebSocketEventMap) -> ErrorEvent;
-    #[wasm_bindgen(method, setter)]
-    pub fn set_error(this: &WebSocketEventMap, val: &ErrorEvent);
-}
-impl WebSocketEventMap {
-    #[doc = " Construct a new [`WebSocketEventMap`]."]
-    pub fn new(
-        close: &CloseEvent,
-        message: &MessageEvent,
-        open: &Event,
-        error: &ErrorEvent,
-    ) -> WebSocketEventMap {
-        let inner: WebSocketEventMap = JsCast::unchecked_into(js_sys::Object::new());
-        inner.set_close(close);
-        inner.set_message(message);
-        inner.set_open(open);
-        inner.set_error(error);
-        inner
-    }
 }
 #[wasm_bindgen(experimental_generic_mono)]
 extern "C" {

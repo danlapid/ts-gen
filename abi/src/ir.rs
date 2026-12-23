@@ -154,6 +154,10 @@ pub enum ClassKind {
 pub struct Class {
     pub meta: Meta,
     pub kind: ClassKind,
+    /// `type interface`: an interface no value is one of (§4). It is the
+    /// map of a `keyof` and of an index, and is named nowhere a value
+    /// crosses.
+    pub type_level: bool,
     /// `export class` (§17). Interfaces are never exported.
     pub export: bool,
     pub name: String,

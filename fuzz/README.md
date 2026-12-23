@@ -37,7 +37,7 @@ change for what its build leaves of five minutes.
 | `order-invariant` | declarations in another order have the same keys and signatures, and the same constants |
 | `alias-transparent` | an IR with its aliases written out has the same keys and signatures, and the same constants |
 | `lib-scoped` | a lib's members have the same keys and signatures under an IR that declares the lib's names |
-| `features-inert` | an IR without its `@feature`s and `@deprecated`s has the same keys and signatures, and lowers to the same JSON but for its `"features"` and `"deprecated"`, which it has where the IR states one, of a call or of a constant |
+| `features-inert` | an IR without its `@feature`s and `@deprecated`s has the same keys and signatures, and lowers to the same JSON but for its `"features"` and `"deprecated"`, which it has where the IR states one, of a call, of a constant or of a `type interface`'s property |
 | `mono-refines` | a mono variant has the signature of its member written out with its type arguments (§9), refines the erased one, and is the one the bridge takes |
 | `spelling-reads-back` | a type's canonical spelling parses, to a type spelled the same |
 | `runtime-echo` | a value sent through the language comes back as it went, under every profile, and leaves no allocation |
@@ -51,7 +51,8 @@ shrinks a failure by dropping and zeroing them. An exhausted source answers
 0, and each generator puts its smallest alternative first.
 
 `gen::syntax` writes the text format's whole language (§21): every IR the
-grammar spells, valid or not, a constant of any type among its members.
+grammar spells, valid or not, a constant of any type among its members
+and a `type interface` among its interfaces.
 Its module docs list the model values the text has no spelling for.
 
 `gen::valid` writes valid IRs (§2 to §17), from the spec's rules and not
@@ -73,7 +74,16 @@ arms apart (§7, §8). An alias's body is
 any type, a function type, a future and a nullable one too, and a
 function alias may name itself (§3). A member may be keyed by a map's
 property (§13), and a template may read a property through a parameter
-(§7). A method of an imported class may be element access (§6), of an
+(§7). A `type interface` (§4) is a map no value is, of getters or of an
+`@js(index)` reader, which extends those before it and a map a value
+is. It is named where no value of it crosses: by a function keyed by
+its properties, and as the bound of a type parameter that a class or an
+interface reads as a map alone, and that parameter's argument, in a
+parent and in a signature, where it is the bound or a map that extends
+it. Its properties' types are of what is declared before it, so none is
+a `type interface`. They are drawn after everything else an IR has,
+each with what names it, so the rest of it is what its bytes wrote
+before. A method of an imported class may be element access (§6), of an
 instance or of the class's value: a read, a write or a delete, by a
 string, an index, or each as two overloads, with no other `@js` entry.
 Constants (§6) are put last, beside every member of their
@@ -97,7 +107,8 @@ lib, under an IR that is `with` it and declares another type at each of
 its types' paths. `tests/smoke.rs` lists the constructs it doesn't
 build yet, and holds its IRs to every kind of layout in each position,
 to each way a parameter takes a payload enum, to each element
-access, and to a constant of each number scalar at each of its edges,
+access, to each way a `type interface` is named, and to a constant of
+each number scalar at each of its edges,
 in each place one is declared, that states a feature and a deprecation.
 
 `gen::mutate` is a list of edits that each break one rule, with the error
@@ -110,7 +121,11 @@ one past what its type holds, or that is no number, a type that is no
 number scalar, an instance's constant, one with an attribute, an
 `export`, a parameter or a `throws`, one of an exported class or in an
 exported namespace, one declared twice or beside an accessor of its name,
-one named as a type beside it, and one a module doesn't export.
+one named as a type beside it, and one a module doesn't export. So has a
+`type interface`: one stated of a class, or of an interface with a
+member that is no property, one given such a member, an `instance` or
+an associated type, and one named where a value crosses, as a
+parameter, a result or a parent.
 
 `gen::profile` writes a profile (§12): a preset, or one with any of its
 settings moved, with up to three of the protocol's names renamed

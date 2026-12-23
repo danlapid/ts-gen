@@ -233,19 +233,12 @@ class DOMException extends Error {
   set stack(value: Any);
 }
 
-interface WorkerGlobalScopeEventMap {
-  @js(object = { fetch = fetch, scheduled = scheduled, queue = queue, unhandledrejection = unhandledrejection, rejectionhandled = rejectionhandled })
-  new(fetch: FetchEvent, scheduled: ScheduledEvent, queue: QueueEvent<Any>, unhandledrejection: PromiseRejectionEvent, rejectionhandled: PromiseRejectionEvent);
+type interface WorkerGlobalScopeEventMap {
   get fetch(): FetchEvent;
-  set fetch(value: FetchEvent);
   get scheduled(): ScheduledEvent;
-  set scheduled(value: ScheduledEvent);
   get queue(): QueueEvent<Any>;
-  set queue(value: QueueEvent<Any>);
   get unhandledrejection(): PromiseRejectionEvent;
-  set unhandledrejection(value: PromiseRejectionEvent);
   get rejectionhandled(): PromiseRejectionEvent;
-  set rejectionhandled(value: PromiseRejectionEvent);
 }
 
 class WorkerGlobalScope extends EventTarget<WorkerGlobalScopeEventMap> {
@@ -4383,17 +4376,11 @@ interface CloseEventInit {
   set wasClean(value: bool);
 }
 
-interface WebSocketEventMap {
-  @js(object = { close = close, message = message, open = open, error = error })
-  new(close: CloseEvent, message: MessageEvent, open: Event, error: ErrorEvent);
+type interface WebSocketEventMap {
   get close(): CloseEvent;
-  set close(value: CloseEvent);
   get message(): MessageEvent;
-  set message(value: MessageEvent);
   get open(): Event;
-  set open(value: Event);
   get error(): ErrorEvent;
-  set error(value: ErrorEvent);
 }
 
 /// The `WebSocket` object provides the API for creating and managing a WebSocket connection to a server, as well as for sending and receiving data on the connection.

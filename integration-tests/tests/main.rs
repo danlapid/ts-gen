@@ -110,6 +110,7 @@ mod symbol;
 mod temporal_mono;
 mod type_eval;
 mod type_param_defaults;
+mod type_reach;
 mod union_alias_reads;
 mod union_alias_reads_mono;
 mod variables;

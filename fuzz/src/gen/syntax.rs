@@ -8,6 +8,7 @@
 //!   has type parameters or a written result;
 //! * an enum's members are `static` and not `export`, and it has a carrier
 //!   or bases, not both;
+//! * only an interface is a `type` one (§4);
 //! * a tuple, a `Tuple<...>`, a concrete bound, an export list and a `match`
 //!   have at least one element, and only a non-empty function parameter
 //!   list has a rest;
@@ -125,14 +126,16 @@ impl Syntax<'_, '_> {
     }
 
     fn class(&mut self, meta: Meta) -> Class {
-        let kind = if self.src.flip() {
-            ClassKind::Class
-        } else {
-            ClassKind::Interface
+        // The byte a flip reads: a class of its upper half, and a
+        // `type interface` of the lower half's last quarter.
+        let (kind, type_level) = match self.src.byte() {
+            128.. => (ClassKind::Class, false),
+            b => (ClassKind::Interface, b >= 96),
         };
         Class {
             meta,
             kind,
+            type_level,
             export: kind == ClassKind::Class && self.src.chance(48),
             name: name(self.src),
             tparams: self.tparams(),

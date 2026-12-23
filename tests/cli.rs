@@ -82,6 +82,40 @@ fn ir() {
     assert!(e.contains("Missing"), "{e}");
 }
 
+const MAP: &str = "interface Settings { depth: number }\ndeclare function get<K extends keyof Settings>(key: K): Settings[K];\n";
+
+/// `--root` names a declaration a value is one of, which nothing else of
+/// the input says of a map.
+#[test]
+fn a_root_is_kept_whole() {
+    let d = scratch("root");
+    std::fs::write(d.join("api.d.ts"), MAP).unwrap();
+    let run = |args: &[&str]| {
+        let mut c = bin();
+        c.current_dir(&d)
+            .args(["--ir", "-i", "api.d.ts"])
+            .args(args);
+        c
+    };
+    let text = stdout(&run(&[]).output().unwrap());
+    assert!(
+        text.contains("type interface Settings {\n  get depth(): f64;\n}"),
+        "{text}"
+    );
+    let text = stdout(&run(&["--root", "Settings"]).output().unwrap());
+    assert!(
+        text.contains(
+            "interface Settings {\n  @js(object = { depth = depth })\n  new(depth: f64);"
+        ) && !text.contains("type interface"),
+        "{text}"
+    );
+    let e = error(&mut run(&["--root", "Missing"]));
+    assert!(
+        e.contains("--root: `Missing` names no class, interface, enum or alias of the input"),
+        "{e}"
+    );
+}
+
 /// What the lowering warns of goes to stderr, beside the IR.
 #[test]
 fn ir_warnings() {
@@ -670,6 +704,34 @@ mod generators {
             e.contains("--export: `a.d.ts` is a file, and the input is an IR"),
             "{e}"
         );
+    }
+
+    /// A declaration the generator is told to export by name is a root of
+    /// the IR it is given.
+    #[test]
+    fn an_export_by_name_is_a_root() {
+        let d = scratch("export-root");
+        let log = d.join("ir");
+        std::fs::write(d.join("api.d.ts"), super::MAP).unwrap();
+        script(&d.join("generator"), "cp \"$2\" \"$LOG\"\n");
+        let run = |exports: &[&str]| {
+            let mut c = bin();
+            c.env("TS_GEN_FAKE", d.join("generator"))
+                .env("LOG", &log)
+                .current_dir(&d)
+                .args(["--lang", "fake", "-i", "api.d.ts", "--"])
+                .args(exports);
+            stdout(&c.output().unwrap());
+            std::fs::read_to_string(&log).unwrap()
+        };
+        let whole = "\ninterface Settings {\n  @js(object";
+        // A file's globals are what it declares, and name no interface.
+        let ir = run(&["--export", "api.d.ts"]);
+        assert!(ir.contains("type interface Settings {"), "{ir}");
+        let ir = run(&["--export", "api.d.ts", "Settings"]);
+        assert!(ir.contains(whole), "{ir}");
+        let ir = run(&["-ESettings"]);
+        assert!(ir.contains(whole), "{ir}");
     }
 
     /// What the lowering warns of is printed here, once, as `--ir` prints

@@ -290,6 +290,8 @@ pub(crate) struct Gen<'a> {
     pub(crate) site: RefCell<Option<String>>,
     /// Whether an item of the output is `#[deprecated]`.
     pub(crate) deprecates: std::cell::Cell<bool>,
+    /// The `type interface`s declared, each by its Rust name.
+    pub(crate) maps: RefCell<Vec<String>>,
     diagnostics: RefCell<Diagnostics>,
 }
 
@@ -480,6 +482,7 @@ pub fn generate(
         reads_bytes: Default::default(),
         site: RefCell::default(),
         deprecates: Default::default(),
+        maps: Default::default(),
         diagnostics: RefCell::default(),
     };
     let mut gen = gen;
@@ -537,6 +540,10 @@ pub fn generate(
     let mut file = syn::parse2::<syn::File>(tokens.clone()).map_err(|e| {
         anyhow::anyhow!("generated tokens are not valid syn:\n{e}\n\nTokens:\n{tokens}")
     })?;
+    // A lib's are for the IRs that name them.
+    if !gen.lib {
+        decls::unnamed_maps(&mut file, &gen.maps.borrow());
+    }
     // An output with neither is left as its emitters made it.
     let table = match options.features || gen.deprecates.get() {
         true => gates::apply(&mut file, &gen.features_stated(&ir.items), options.features)?,

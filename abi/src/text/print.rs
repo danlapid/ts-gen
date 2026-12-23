@@ -90,6 +90,7 @@ fn decl(out: &mut String, indent: &str, d: &Decl) {
         Decl::Class(c) => {
             let kw = match c.kind {
                 ClassKind::Class => "class",
+                ClassKind::Interface if c.type_level => "type interface",
                 ClassKind::Interface => "interface",
             };
             let export = if c.export { "export " } else { "" };

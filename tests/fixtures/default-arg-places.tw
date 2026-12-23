@@ -114,15 +114,10 @@ class Done extends Signal {
   set ok(value: bool);
 }
 
-interface SignalMap {
-  @js(object = { progress = progress, done = done, other = other })
-  new(progress: Progress<Source>, done: Done, other: Signal);
+type interface SignalMap {
   get progress(): Progress<Source>;
-  set progress(value: Progress<Source>);
   get done(): Done;
-  set done(value: Done);
   get other(): Signal;
-  set other(value: Signal);
 }
 
 class Emitter {

@@ -115,6 +115,10 @@ pub struct Options {
     /// they lower as an erasing reading has them: the key a string, the
     /// index the union of the map's values.
     pub keyed: bool,
+    /// Declarations a value is one of, by their IR paths (`Name`,
+    /// `NS.Name`, `"spec".Name`), whatever reaches them (§4): none is a
+    /// `type interface`.
+    pub roots: Vec<String>,
 }
 
 /// A lib IR to produce: `lib <name>;` with the root declarations, at
@@ -138,6 +142,7 @@ impl Default for Options {
             with: Vec::new(),
             strict_nullable: false,
             keyed: true,
+            roots: Vec::new(),
         }
     }
 }
@@ -359,6 +364,87 @@ fn settle_heritage(ir: &mut abi::Ir, libs: &[abi::Ir]) -> Vec<String> {
         });
     }
     warnings
+}
+
+/// The declaration of `ir` that `spec` names: a path of IR names, or a
+/// global by its JS name, as a generator's `--export` writes it.
+fn root_named(ir: &abi::Ir, symbols: &Symbols<'_>, spec: &str) -> Option<Location> {
+    let top = Context::default();
+    let path = match ts_gen_abi::text::parse_type(spec) {
+        Ok(abi::Type::Named(r)) if r.args.is_empty() => r.path,
+        _ => abi::Path::new(spec.split('.')),
+    };
+    if symbols.lib_of(&path, &top).is_some() {
+        return None;
+    }
+    if let Some((loc, _)) = symbols.resolve_decl(&path, &top) {
+        return Some(loc);
+    }
+    let renamed = |d: &&abi::Decl| abi::JsEntries::rename(&d.meta().attrs.js[..]) == Some(spec);
+    let name = ir.items.iter().find(renamed)?.name()?;
+    let (loc, _) = symbols.resolve_decl(&abi::Path::rooted([name]), &top)?;
+    Some(loc)
+}
+
+/// Whether `spec` names a class, interface, enum or alias of `ir`, as a
+/// root does ([`Options::roots`]).
+pub fn names_declaration(ir: &abi::Ir, libs: &[abi::Ir], spec: &str) -> bool {
+    let libs: Vec<&abi::Ir> = libs.iter().collect();
+    root_named(ir, &Symbols::with_libs(ir, &libs), spec).is_some()
+}
+
+/// An interface that what exists at runtime reaches as a map alone, the
+/// `M` of a `keyof M` and of an `M[K]`, is a `type interface` (IR.md §4):
+/// its properties and its parents, and nothing that binds. `roots` are
+/// declarations a value is one of whatever reaches them.
+fn settle_reach(ir: &mut abi::Ir, libs: &[abi::Ir], roots: &[String]) {
+    use ts_gen_abi::reach::{self, Roots};
+    let libs: Vec<&abi::Ir> = libs.iter().collect();
+    let symbols = Symbols::with_libs(ir, &libs);
+    let named = roots
+        .iter()
+        .filter_map(|spec| root_named(ir, &symbols, spec));
+    let named: Vec<Location> = named.collect();
+    let reach = reach::reach(ir, &libs, Roots::Real { named: &named });
+    let maps: HashSet<Location> = reach.type_level_all().into_iter().cloned().collect();
+    drop(symbols);
+    fn state(items: &mut [abi::Decl], at: &mut Location, maps: &HashSet<Location>) {
+        for d in items {
+            match d {
+                abi::Decl::Namespace(n) => {
+                    at.path.push(n.name.clone());
+                    state(&mut n.items, at, maps);
+                    at.path.pop();
+                }
+                abi::Decl::Module(m) => {
+                    let mut inner = Location {
+                        module: Some(m.spec.clone()),
+                        path: Vec::new(),
+                    };
+                    state(&mut m.items, &mut inner, maps);
+                }
+                abi::Decl::Class(c) => {
+                    at.path.push(c.name.clone());
+                    if maps.contains(at) {
+                        c.type_level = true;
+                        c.members.retain(reach::is_property);
+                        c.assoc.clear();
+                        let test = |e: &abi::JsEntry| matches!(e, abi::JsEntry::Instance(_));
+                        c.meta.attrs.js.retain(|e| !test(e));
+                    }
+                    at.path.pop();
+                }
+                abi::Decl::Enum(_) | abi::Decl::Member(_) | abi::Decl::Alias(_) => {}
+            }
+        }
+    }
+    if !maps.is_empty() {
+        let mut at = Location {
+            module: None,
+            path: Vec::new(),
+        };
+        state(&mut ir.items, &mut at, &maps);
+    }
 }
 
 fn addr(m: &abi::Member) -> usize {
@@ -1698,6 +1784,7 @@ impl<'a> Lowerer<'a> {
                 assoc: Vec::new(),
                 meta: abi::Meta::default(),
                 kind: abi::ClassKind::Interface,
+                type_level: false,
                 export: false,
                 name: name.to_string(),
                 tparams: vec![abi::TypeParam {
@@ -1743,6 +1830,7 @@ impl<'a> Lowerer<'a> {
                 assoc: Vec::new(),
                 meta: abi::Meta::default(),
                 kind,
+                type_level: false,
                 export: false,
                 name,
                 tparams: names::stub_tparams(arity),
@@ -1769,6 +1857,9 @@ impl<'a> Lowerer<'a> {
         for warning in settle_heritage(&mut ir, &self.opts.with) {
             self.warn(warning);
         }
+        let lib_roots = self.opts.lib.iter().flat_map(|l| &l.roots);
+        let roots: Vec<String> = lib_roots.chain(&self.opts.roots).cloned().collect();
+        settle_reach(&mut ir, &self.opts.with, &roots);
         // An overload `settle_unions` leaves to derive names nothing the
         // one it derives from doesn't.
         unnamed::sweep(&mut ir, &self.opts.with, &made_up);

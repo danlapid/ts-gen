@@ -10209,3 +10209,323 @@ fn a_class_states_the_class_it_extends_once() {
     );
     assert_eq!(lowered.diagnostics, [""; 0]);
 }
+
+/// The declaration of the interface or class `name` in `text`, with its
+/// attributes and its `type`.
+fn decl_of<'t>(text: &'t str, name: &str) -> &'t str {
+    let head = [" ", "<"]
+        .iter()
+        .find_map(|after| text.find(&format!("interface {name}{after}")))
+        .unwrap_or_else(|| panic!("no interface {name} in\n{text}"));
+    let start = text[..head].rfind("\n\n").map_or(0, |at| at + 2);
+    let end = text[head..].find("\n}").unwrap();
+    &text[start..head + end + 2]
+}
+
+const EVENTS: &str = "interface Event { readonly type: string; }
+     interface CloseEvent extends Event { readonly code: number; }";
+
+#[test]
+fn a_map_reached_by_its_keys_alone_is_a_type_interface() {
+    let text = ir(&format!(
+        "{EVENTS}
+         interface SocketEventMap {{ close: CloseEvent; open: Event; }}
+         declare class Socket {{
+           addEventListener<K extends keyof SocketEventMap>(type: K, listener: (ev: SocketEventMap[K]) => void): void;
+         }}"
+    ));
+    assert_eq!(
+        decl_of(&text, "SocketEventMap"),
+        "type interface SocketEventMap {\n  get close(): CloseEvent;\n  get open(): Event;\n}"
+    );
+    // What the index reads is a value, and whole.
+    assert!(
+        decl_of(&text, "CloseEvent").starts_with("@js(instance = [code])\ninterface CloseEvent"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_map_a_signature_names_too_stays_whole() {
+    let text = ir("interface Options { capture?: boolean; once?: boolean; }
+         declare class Target {
+           set<K extends keyof Options>(key: K, value: Options[K]): void;
+           configure(options: Options): void;
+         }");
+    assert_eq!(
+        decl_of(&text, "Options"),
+        "interface Options {\n  @js(object)\n  new();\n  get capture(): bool?;\n  set capture(value: bool);\n  get once(): bool?;\n  set once(value: bool);\n}"
+    );
+}
+
+#[test]
+fn a_map_extends_a_map_and_a_value_extends_a_value() {
+    let text = ir(&format!(
+        "{EVENTS}
+         interface AbortMap {{ abort: Event; }}
+         interface TaskMap extends AbortMap {{ prioritychange: CloseEvent; }}
+         interface BaseBag {{ base?: string; }}
+         interface Bag extends BaseBag {{ own?: string; }}
+         declare class Signal {{
+           on<K extends keyof TaskMap>(type: K, listener: (ev: TaskMap[K]) => void): void;
+           has<K extends keyof BaseBag>(key: K): boolean;
+           take(bag: Bag): void;
+         }}"
+    ));
+    assert_eq!(
+        decl_of(&text, "AbortMap"),
+        "type interface AbortMap {\n  get abort(): Event;\n}"
+    );
+    assert_eq!(
+        decl_of(&text, "TaskMap"),
+        "type interface TaskMap extends AbortMap {\n  get prioritychange(): CloseEvent;\n}"
+    );
+    // A parent is a value's: `Bag` is one, so `BaseBag` is.
+    assert!(decl_of(&text, "BaseBag").starts_with("interface BaseBag {\n  @js(object)\n  new();"));
+}
+
+#[test]
+fn a_map_indexed_by_a_result_alone_is_a_type_interface() {
+    let text = ir("interface Anchor { href: string; }
+         interface TagMap { a: Anchor; }
+         declare class Doc {
+           createElement<K extends keyof TagMap>(tag: K): TagMap[K];
+         }");
+    assert_eq!(
+        decl_of(&text, "TagMap"),
+        "type interface TagMap {\n  get a(): Anchor;\n}"
+    );
+    assert!(text.contains("createElement<K in keyof TagMap>(tag: K): TagMap[K] = Anchor throws;"));
+}
+
+#[test]
+fn an_open_map_and_a_generic_map_are_type_interfaces() {
+    let text = ir(&format!(
+        "{EVENTS}
+         interface Item {{ id: number; }}
+         interface OpenMap {{ [name: string]: Event; }}
+         interface GenericMap<T> {{ item: T; }}
+         declare class Bus {{
+           open<K extends keyof OpenMap>(type: K): void;
+           generic<K extends keyof GenericMap<Item>>(type: K, value: GenericMap<Item>[K]): void;
+         }}"
+    ));
+    assert_eq!(
+        decl_of(&text, "OpenMap"),
+        "type interface OpenMap {\n  @js(index)\n  at(key: str): Event?;\n}"
+    );
+    assert_eq!(
+        decl_of(&text, "GenericMap"),
+        "type interface GenericMap<T> {\n  get item(): T;\n}"
+    );
+    // The index reads `T`, so the argument is a value.
+    assert!(decl_of(&text, "Item").contains("new(id: f64);"), "{text}");
+}
+
+#[test]
+fn a_map_with_a_js_value_stays_whole() {
+    let text = ir(&format!(
+        "{EVENTS}
+         declare class ClassMap {{ open: Event; }}
+         interface VarMap {{ open: Event; }}
+         declare var VarMap: {{ prototype: VarMap; new(): VarMap; }};
+         declare class Bus {{
+           a<K extends keyof ClassMap>(type: K): void;
+           b<K extends keyof VarMap>(type: K): void;
+         }}"
+    ));
+    assert!(
+        text.contains("class ClassMap {\n  get open(): Event;\n  set open"),
+        "{text}"
+    );
+    assert!(text.contains("class VarMap {\n  new() throws;"), "{text}");
+    assert!(!text.contains("type interface"), "{text}");
+}
+
+#[test]
+fn a_typeof_query_names_a_value_and_reaches_no_type() {
+    // The variable is real, and what it is typed is a value: a map a
+    // `typeof` query keys is so one too.
+    let text = ir("interface Table { depth: number; }
+         declare const table: Table;
+         declare function at<K extends keyof typeof table>(key: K): void;");
+    assert!(text.contains("\ninterface Table {\n  @js(object"), "{text}");
+    // The query itself reads as `Any`, which names nothing.
+    let text = ir("interface Settings { depth: number; }
+         declare function get<K extends keyof Settings>(key: K): Settings[K];
+         declare function all(): typeof get;");
+    assert!(
+        text.contains("type interface Settings {\n  get depth(): f64;\n}"),
+        "{text}"
+    );
+    assert!(text.contains("all(): Any throws;"), "{text}");
+}
+
+#[test]
+fn a_map_in_a_namespace_or_a_module_is_a_type_interface() {
+    let text = ir(&format!(
+        "{EVENTS}
+         declare namespace NS {{
+           interface Map {{ open: Event; }}
+           function on<K extends keyof Map>(type: K): void;
+         }}
+         declare module \"pkg\" {{
+           interface Map {{ open: Event; }}
+           export function on<K extends keyof Map>(type: K): void;
+         }}"
+    ));
+    let (ns, module) = text.split_once("module \"pkg\"").unwrap();
+    assert!(
+        ns.contains("  type interface Map {\n    get open(): Event;\n  }"),
+        "{text}"
+    );
+    assert!(
+        module.contains("  type interface Map {\n    get open(): Event;\n  }"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_dictionary_only_a_maps_property_names_is_whole_either_way() {
+    let text = ir("interface Read { depth: number; }
+         interface Unread { depth: number; }
+         interface Indexed { detail: Read; }
+         interface Keyed { detail: Unread; }
+         declare class Bus {
+           indexed<K extends keyof Indexed>(type: K, value: Indexed[K]): void;
+           keyed<K extends keyof Keyed>(type: K): void;
+         }");
+    assert_eq!(
+        decl_of(&text, "Indexed"),
+        "type interface Indexed {\n  get detail(): Read;\n}"
+    );
+    assert_eq!(
+        decl_of(&text, "Keyed"),
+        "type interface Keyed {\n  get detail(): Unread;\n}"
+    );
+    // The index reads `Read` as a value. Nothing reaches `Unread`, which
+    // is kept as what nothing reaches is.
+    for name in ["Read", "Unread"] {
+        assert_eq!(
+            decl_of(&text, name),
+            format!("interface {name} {{\n  @js(object = {{ depth = depth }})\n  new(depth: f64);\n  get depth(): f64;\n  set depth(value: f64);\n}}")
+        );
+    }
+}
+
+#[test]
+fn what_nothing_reaches_is_kept_whole_with_what_it_names() {
+    let text = ir(&format!(
+        "{EVENTS}
+         interface Alone {{ a: string; }}
+         interface Held {{ open: Event; }}
+         interface Holder {{ held: Held; }}
+         declare function on<K extends keyof Held>(type: K): void;"
+    ));
+    assert_eq!(
+        decl_of(&text, "Alone"),
+        "interface Alone {\n  @js(object = { a = a })\n  new(a: str);\n  get a(): str;\n  set a(value: str);\n}"
+    );
+    // `Holder` is kept whole, and its property is a value of `Held`.
+    assert!(
+        decl_of(&text, "Held").starts_with("interface Held {\n  @js(object"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_map_named_a_root_stays_whole() {
+    let src = format!(
+        "{EVENTS}
+         interface SocketEventMap {{ open: Event; }}
+         declare function on<K extends keyof SocketEventMap>(type: K): void;"
+    );
+    let opts = Options {
+        roots: vec!["SocketEventMap".into()],
+        ..Default::default()
+    };
+    assert!(ir(&src).contains("type interface SocketEventMap {"));
+    let text = ir_with(&src, &opts);
+    assert!(
+        decl_of(&text, "SocketEventMap").starts_with("interface SocketEventMap {\n  @js(object"),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_interface_a_class_implements_is_a_values() {
+    let text = ir(&format!(
+        "{EVENTS}
+         interface Handlers {{ onopen: Event; }}
+         interface C extends Handlers {{}}
+         declare var C: {CTOR};
+         declare function on<K extends keyof Handlers>(type: K): void;"
+    ));
+    assert!(
+        class_of(&text, "C").starts_with("class C implements Handlers {"),
+        "{text}"
+    );
+    assert!(
+        decl_of(&text, "Handlers").starts_with("interface Handlers {\n  @js(object"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_type_interface_keeps_its_features_and_deprecation() {
+    let text = ir(&format!(
+        "{EVENTS}
+         /**
+          * @tw-feature sockets
+          * @deprecated Use `on`.
+          */
+         interface SocketEventMap {{
+           /** @tw-feature extra */
+           open: Event;
+         }}
+         declare function on<K extends keyof SocketEventMap>(type: K): void;"
+    ));
+    assert_eq!(
+        decl_of(&text, "SocketEventMap"),
+        "@feature(\"sockets\")\n@deprecated(\"Use `on`.\")\ntype interface SocketEventMap {\n  @feature(\"extra\")\n  get open(): Event;\n}"
+    );
+}
+
+#[test]
+fn a_libs_type_interface_is_a_map_to_the_ir_that_names_it() {
+    let lib = "ir 1;\nlib maps;\n\ninterface Event {\n  get type(): str;\n}\n\ntype interface LibMap {\n  get open(): Event;\n}\n\non<K in keyof LibMap>(type: K);\n";
+    let lib = ts_gen_abi::text::parse(lib).unwrap();
+    let lower = |src: &str| {
+        let (module, gctx) = crate::parse_source(src, None).unwrap();
+        let opts = Options {
+            with: vec![lib.clone()],
+            ..Options::default()
+        };
+        let lowered = lower_with(&module, &gctx, &opts);
+        let checks = ts_gen_abi::validate::Options {
+            libs: &opts.with,
+            ..Default::default()
+        };
+        let errors = ts_gen_abi::validate::validate_with(&lowered.ir, checks).err();
+        let errors = errors.unwrap_or_default();
+        let errors: Vec<String> = errors.iter().map(|e| e.message.clone()).collect();
+        (ts_gen_abi::text::print(&lowered.ir), errors)
+    };
+    // A map of the IR that extends the lib's is one too.
+    let (text, errors) = lower(
+        "interface OwnMap extends LibMap { close: Event; }
+         declare function own<K extends keyof OwnMap>(type: K, listener: (ev: OwnMap[K]) => void): void;",
+    );
+    assert_eq!(errors, [""; 0], "{text}");
+    assert!(
+        text.contains("type interface OwnMap extends LibMap {\n  get close(): Event;\n}"),
+        "{text}"
+    );
+    // The lib binds nothing of its map, so no value of it crosses here.
+    let (text, errors) = lower("declare function take(map: LibMap): void;");
+    assert_eq!(
+        errors,
+        ["the lib `maps` declares `LibMap` a `type interface`, which no value is, and `take` names it where a value crosses: the lib keeps it whole as one of its roots"],
+        "{text}"
+    );
+}

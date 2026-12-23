@@ -1,0 +1,719 @@
+//! How the declarations of an IR are reached from what exists at runtime
+//! (IR.md §4).
+//!
+//! A value crosses as a type where a signature, a property or a parent
+//! names it: [`VALUE`]. `keyof M` and the `M` of `M[K]` name a map, and
+//! no value of it crosses: [`KEYED`]. An index reads the map's
+//! properties, so their types are values where it is one: [`PROPS`]. An
+//! alias is the type it stands for, reached as it is.
+//!
+//! A type argument is reached as its parameter is named: the `M` of
+//! `EventTarget<M>` only as a map where `EventTarget` only indexes it.
+//! One no member names is a value.
+
+use std::collections::HashMap;
+
+use crate::ir::*;
+use crate::resolve::{Context, Location, Symbols, Target, TypeDecl};
+
+/// A value of the type crosses.
+pub const VALUE: u8 = 1;
+/// It is the map of a `keyof` or of an index.
+pub const KEYED: u8 = 2;
+/// It is the map of an index: its properties' types are values.
+pub const PROPS: u8 = 4;
+
+const BITS: [u8; 3] = [VALUE, KEYED, PROPS];
+
+/// What the walk starts from.
+#[derive(Clone, Copy, Debug)]
+pub enum Roots<'r> {
+    /// What exists at runtime (§4): the functions, variables and
+    /// constants of the top level, of a namespace and of a `module`
+    /// block, each class, and each interface or enum with a static or a
+    /// constructor that runs a JS value. With them the declarations
+    /// `named`, and then what none of those reach, which is kept whole.
+    Real { named: &'r [Location] },
+    /// Every declaration but a `type interface`, as the IR states them:
+    /// what a valid IR's `type interface`s are reached from.
+    Stated,
+}
+
+/// How each declaration is reached.
+#[derive(Clone, Debug, Default)]
+pub struct Reach {
+    sites: HashMap<(Option<usize>, Location), Reached>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Reached {
+    bits: u8,
+    interface: bool,
+    /// What first reached it as each of [`VALUE`], [`KEYED`] and
+    /// [`PROPS`].
+    via: [Option<String>; 3],
+}
+
+impl Reach {
+    /// How the IR's declaration at `loc` is reached: [`VALUE`], [`KEYED`]
+    /// and [`PROPS`], or `0` by nothing.
+    pub fn bits(&self, loc: &Location) -> u8 {
+        self.bits_in(None, loc)
+    }
+
+    /// [`Reach::bits`], of a declaration of the lib `lib`.
+    pub fn bits_in(&self, lib: Option<usize>, loc: &Location) -> u8 {
+        let site = self.sites.get(&(lib, loc.clone()));
+        site.map_or(0, |s| s.bits)
+    }
+
+    /// Whether the IR's declaration at `loc` is an interface reached as a
+    /// map alone: no value of it crosses.
+    pub fn type_level(&self, loc: &Location) -> bool {
+        let site = self.sites.get(&(None, loc.clone()));
+        site.is_some_and(|s| s.interface && s.bits != 0 && s.bits & VALUE == 0)
+    }
+
+    /// The interfaces of the IR that are [`Reach::type_level`], in order
+    /// of location.
+    pub fn type_level_all(&self) -> Vec<&Location> {
+        let own = self.sites.keys().filter(|(lib, _)| lib.is_none());
+        let mut out: Vec<&Location> = own
+            .map(|(_, loc)| loc)
+            .filter(|loc| self.type_level(loc))
+            .collect();
+        out.sort_by_key(|l| (&l.module, &l.path));
+        out
+    }
+
+    /// What first reached the declaration at `loc` of `lib` as `bit`.
+    pub fn via(&self, lib: Option<usize>, loc: &Location, bit: u8) -> Option<&str> {
+        let site = self.sites.get(&(lib, loc.clone()))?;
+        let at = BITS.iter().position(|b| *b == bit)?;
+        site.via[at].as_deref()
+    }
+}
+
+struct Site<'a> {
+    lib: Option<usize>,
+    loc: Location,
+    decl: TypeDecl<'a>,
+    bits: u8,
+    via: [Option<String>; 3],
+    /// How it names each of its type parameters, reached as each bit.
+    usage: [Vec<u8>; 3],
+}
+
+impl Site<'_> {
+    fn tparams(&self) -> usize {
+        match self.decl {
+            TypeDecl::Class(c) => c.tparams.len(),
+            TypeDecl::Alias(a) => a.tparams.len(),
+            TypeDecl::Enum(_) => 0,
+        }
+    }
+
+    fn interface(&self) -> bool {
+        matches!(self.decl, TypeDecl::Class(c) if c.kind == ClassKind::Interface)
+    }
+
+    fn label(&self) -> String {
+        format!("`{}`", self.loc.path.join("."))
+    }
+}
+
+/// A function, variable or constant of the IR, where it is declared.
+struct Value<'a> {
+    module: Option<&'a str>,
+    ns: Vec<&'a str>,
+    member: &'a Member,
+}
+
+struct Walk<'s, 'a> {
+    sym: &'s Symbols<'a>,
+    sites: Vec<Site<'a>>,
+    index: HashMap<(Option<usize>, Location), usize>,
+    /// The type parameters in scope, innermost last, each with how it is
+    /// named so far.
+    scope: Vec<(&'a str, u8)>,
+    /// The declarations named since the last [`Walk::take`].
+    hits: Vec<(usize, u8)>,
+    /// The bits a declaration is reached as that aren't followed yet.
+    pending: Vec<(usize, u8)>,
+}
+
+/// How `ir`, which resolves against `libs` (`with`, §5), is reached from
+/// `roots`.
+pub fn reach(ir: &Ir, libs: &[&Ir], roots: Roots<'_>) -> Reach {
+    let sym = Symbols::with_libs(ir, libs);
+    let mut walk = Walk {
+        sym: &sym,
+        sites: Vec::new(),
+        index: HashMap::new(),
+        scope: Vec::new(),
+        hits: Vec::new(),
+        pending: Vec::new(),
+    };
+    let mut values = Vec::new();
+    walk.collect(&ir.items, None, None, &mut Vec::new(), &mut values);
+    for (i, lib) in libs.iter().enumerate() {
+        walk.collect(&lib.items, Some(i), None, &mut Vec::new(), &mut Vec::new());
+    }
+    walk.usages();
+
+    for v in &values {
+        let cx = Context {
+            module: v.module,
+            namespace: v.ns.clone(),
+            ..Context::default()
+        };
+        walk.member(v.member, &cx);
+        let name = v.member.kind.name().unwrap_or("new");
+        let from = v.ns.iter().copied().chain([name]).collect::<Vec<_>>();
+        walk.take(&format!("`{}`", from.join(".")));
+    }
+    let own = |s: &Site<'_>| s.lib.is_none();
+    for i in 0..walk.sites.len() {
+        let site = &walk.sites[i];
+        let root = match roots {
+            Roots::Real { named } => named.contains(&site.loc) || has_value(site.decl),
+            Roots::Stated => match site.decl {
+                TypeDecl::Class(c) => !c.type_level,
+                TypeDecl::Enum(_) => true,
+                TypeDecl::Alias(_) => false,
+            },
+        };
+        if own(site) && root {
+            walk.hits.push((i, VALUE));
+        }
+    }
+    walk.take("its own JS value");
+    walk.close();
+    if let Roots::Real { .. } = roots {
+        // What nothing real reaches is kept as it is declared, and what it
+        // names with it.
+        for i in 0..walk.sites.len() {
+            let site = &walk.sites[i];
+            let kept = match site.decl {
+                TypeDecl::Class(c) if c.kind == ClassKind::Interface => site.bits == 0,
+                TypeDecl::Alias(_) => site.bits == 0,
+                _ => site.bits & VALUE == 0,
+            };
+            if own(site) && kept {
+                walk.hits.push((i, VALUE));
+            }
+        }
+        walk.take("no declaration: it is kept whole");
+        walk.close();
+    }
+
+    let sites = walk.sites.into_iter().map(|s| {
+        let reached = Reached {
+            bits: s.bits,
+            interface: s.interface(),
+            via: s.via,
+        };
+        ((s.lib, s.loc), reached)
+    });
+    Reach {
+        sites: sites.collect(),
+    }
+}
+
+/// Whether something of `decl` binds through a JS value of its own: a
+/// class, and an interface or enum with a static or with a constructor
+/// that is more than an object literal's.
+fn has_value(decl: TypeDecl<'_>) -> bool {
+    let through = |m: &Member| {
+        m.is_static || matches!(m.kind, MemberKind::New(_)) && m.meta.attrs.js.object().is_none()
+    };
+    match decl {
+        TypeDecl::Class(c) => c.kind == ClassKind::Class || c.members.iter().any(through),
+        TypeDecl::Enum(e) => e.members.iter().any(through),
+        TypeDecl::Alias(_) => false,
+    }
+}
+
+impl<'a> Walk<'_, 'a> {
+    fn collect(
+        &mut self,
+        items: &'a [Decl],
+        lib: Option<usize>,
+        module: Option<&'a str>,
+        ns: &mut Vec<&'a str>,
+        values: &mut Vec<Value<'a>>,
+    ) {
+        for d in items {
+            let (name, decl) = match d {
+                Decl::Namespace(n) => {
+                    ns.push(&n.name);
+                    self.collect(&n.items, lib, module, ns, values);
+                    ns.pop();
+                    continue;
+                }
+                Decl::Module(m) => {
+                    self.collect(&m.items, lib, Some(&m.spec), &mut Vec::new(), values);
+                    continue;
+                }
+                Decl::Member(member) => {
+                    values.push(Value {
+                        module,
+                        ns: ns.clone(),
+                        member,
+                    });
+                    continue;
+                }
+                Decl::Class(c) => (&c.name, TypeDecl::Class(c)),
+                Decl::Enum(e) => (&e.name, TypeDecl::Enum(e)),
+                Decl::Alias(a) => (&a.name, TypeDecl::Alias(a)),
+            };
+            let loc = Location {
+                module: module.map(Into::into),
+                path: ns
+                    .iter()
+                    .copied()
+                    .chain([name.as_str()])
+                    .map(Into::into)
+                    .collect(),
+            };
+            if self.index.contains_key(&(lib, loc.clone())) {
+                continue;
+            }
+            self.index.insert((lib, loc.clone()), self.sites.len());
+            let mut site = Site {
+                lib,
+                loc,
+                decl,
+                bits: 0,
+                via: Default::default(),
+                usage: Default::default(),
+            };
+            site.usage = [0; 3].map(|_: u8| vec![0; site.tparams()]);
+            self.sites.push(site);
+        }
+    }
+
+    /// How each generic declaration names its type parameters, until
+    /// nothing is added: one's is through those of the declarations it
+    /// names.
+    fn usages(&mut self) {
+        let generic: Vec<usize> = (0..self.sites.len())
+            .filter(|i| self.sites[*i].tparams() > 0)
+            .collect();
+        loop {
+            let mut changed = false;
+            for &i in &generic {
+                for (b, bit) in BITS.into_iter().enumerate() {
+                    let used = self.expand(i, bit);
+                    self.hits.clear();
+                    if self.sites[i].usage[b] != used {
+                        self.sites[i].usage[b] = used;
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// Reaches each declaration named since the last one as it was named,
+    /// from `from`.
+    fn take(&mut self, from: &str) {
+        for (i, mode) in std::mem::take(&mut self.hits) {
+            let site = &mut self.sites[i];
+            let new = mode & !site.bits;
+            if new == 0 {
+                continue;
+            }
+            site.bits |= new;
+            for (b, bit) in BITS.into_iter().enumerate() {
+                if new & bit != 0 {
+                    site.via[b] = Some(from.to_string());
+                    self.pending.push((i, bit));
+                }
+            }
+        }
+    }
+
+    /// Follows what each declaration reached names, until nothing is
+    /// added. A lib's class or enum reached as a value isn't followed: the
+    /// lib states what it names (§5).
+    fn close(&mut self) {
+        while let Some((i, bit)) = self.pending.pop() {
+            let site = &self.sites[i];
+            let alias = matches!(site.decl, TypeDecl::Alias(_));
+            if site.lib.is_some() && bit == VALUE && !alias {
+                continue;
+            }
+            let from = site.label();
+            self.expand(i, bit);
+            self.take(&from);
+        }
+    }
+
+    /// Names what the declaration `i` does where it is reached as `bit`,
+    /// and returns how that names each of its type parameters.
+    fn expand(&mut self, i: usize, bit: u8) -> Vec<u8> {
+        let (lib, loc, decl) = {
+            let site = &self.sites[i];
+            (site.lib, site.loc.clone(), site.decl)
+        };
+        let base = Context {
+            lib,
+            ..loc.context()
+        };
+        match decl {
+            TypeDecl::Alias(a) => {
+                let cx = base.with_tparams(&a.tparams);
+                self.enter(&a.tparams);
+                self.ty(&a.ty, bit, &cx);
+                self.leave(&a.tparams, &cx, bit == VALUE)
+            }
+            TypeDecl::Class(c) => {
+                let cx = base.with_class(c);
+                self.enter(&c.tparams);
+                let parents = c.extends.iter().chain(&c.implements);
+                match bit {
+                    VALUE => {
+                        parents.for_each(|p| self.named(p, VALUE, &cx));
+                        for (element, t) in c.assoc.iter().flat_map(|a| &a.rows) {
+                            self.ty(element, VALUE, &cx);
+                            self.ty(t, VALUE, &cx);
+                        }
+                        for m in &c.members {
+                            self.member(m, &cx);
+                        }
+                    }
+                    KEYED => parents.for_each(|p| self.named(p, KEYED, &cx)),
+                    _ => {
+                        parents.for_each(|p| self.named(p, PROPS, &cx));
+                        for m in c.members.iter().filter(|m| is_property(m)) {
+                            self.ty(&m.result, VALUE, &cx);
+                        }
+                    }
+                }
+                self.leave(&c.tparams, &cx, bit == VALUE)
+            }
+            TypeDecl::Enum(e) => {
+                if bit == VALUE {
+                    for parent in &e.extends {
+                        self.path(parent, VALUE, &base);
+                    }
+                    for arm in &e.arms {
+                        arm.payload.iter().for_each(|t| self.ty(t, VALUE, &base));
+                        let preds = arm.meta.attrs.js.instance().unwrap_or_default();
+                        for of in preds.iter().filter_map(|p| p.of.as_ref()) {
+                            self.path(of, VALUE, &base);
+                        }
+                    }
+                    for m in &e.members {
+                        self.member(m, &base);
+                    }
+                }
+                Vec::new()
+            }
+        }
+    }
+
+    fn enter(&mut self, ps: &'a [TypeParam]) {
+        self.scope.extend(ps.iter().map(|p| (p.name.as_str(), 0)));
+    }
+
+    /// Names what the bounds and defaults of `ps` do, each as its
+    /// parameter is named, and returns how each is. One that nothing
+    /// names is a value where `value`. The map of a `keyof` bound is a
+    /// map however its key is named.
+    fn leave(&mut self, ps: &'a [TypeParam], cx: &Context<'_>, value: bool) -> Vec<u8> {
+        let start = self.scope.len() - ps.len();
+        let mut followed = vec![0u8; ps.len()];
+        loop {
+            let mut more = false;
+            for (i, p) in ps.iter().enumerate() {
+                let named = match self.scope[start + i].1 {
+                    0 if value => VALUE,
+                    named => named,
+                };
+                let new = named & !followed[i];
+                if new == 0 {
+                    continue;
+                }
+                followed[i] |= new;
+                more = true;
+                match &p.bound {
+                    Some(Bound::Subtype(t)) => self.ty(t, new, cx),
+                    Some(Bound::In(ts)) => ts.iter().for_each(|t| self.ty(t, new, cx)),
+                    Some(Bound::KeyOf(_)) | None => {}
+                }
+                if let Some(d) = &p.default {
+                    self.ty(d, new, cx);
+                }
+            }
+            if !more {
+                break;
+            }
+        }
+        for p in ps {
+            if let Some(Bound::KeyOf(map)) = &p.bound {
+                self.ty(map, KEYED, cx);
+            }
+        }
+        self.scope.drain(start..).map(|(_, named)| named).collect()
+    }
+
+    /// Names what the signature of `m`, written in `cx`, does: every type
+    /// of it is a value's.
+    fn member(&mut self, m: &'a Member, cx: &Context<'_>) {
+        let cx = cx.with_tparams(&m.tparams);
+        self.enter(&m.tparams);
+        for p in &m.params {
+            self.ty(&p.ty, VALUE, &cx);
+        }
+        self.ty(&m.result, VALUE, &cx);
+        if let Some(e) = &m.throws {
+            self.path(e, VALUE, &cx);
+        }
+        self.leave(&m.tparams, &cx, true);
+    }
+
+    /// Names what `t`, written in `cx`, does where it is reached as
+    /// `mode`. An empty and a union are what they hold, reached as they
+    /// are; the element of a sequence, a tuple's and a future's value are
+    /// values, and so are a function's parameters and result.
+    fn ty(&mut self, t: &Type, mode: u8, cx: &Context<'_>) {
+        match t {
+            Type::Named(r) => self.named(r, mode, cx),
+            Type::Index(map, key, top) => {
+                self.ty(map, KEYED | PROPS, cx);
+                self.ty(key, VALUE, cx);
+                if let Some(top) = top {
+                    self.ty(top, mode, cx);
+                }
+            }
+            Type::Nullable(t, _) => self.ty(t, mode, cx),
+            Type::Union(ts) => ts.iter().for_each(|t| self.ty(t, mode, cx)),
+            Type::Vec(t)
+            | Type::VecBox(t)
+            | Type::Array(t)
+            | Type::ArrBox(t)
+            | Type::View { elem: t, .. } => self.ty(t, VALUE, cx),
+            Type::Tuple(ts) | Type::TupleBox(ts) => ts.iter().for_each(|t| self.ty(t, VALUE, cx)),
+            Type::Future(t, e) => {
+                self.ty(t, VALUE, cx);
+                self.path(e, VALUE, cx);
+            }
+            Type::Fn(f) => {
+                f.params.iter().for_each(|t| self.ty(t, VALUE, cx));
+                self.ty(&f.result, VALUE, cx);
+                if let Some(e) = &f.throws {
+                    self.path(e, VALUE, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn path(&mut self, path: &Path, mode: u8, cx: &Context<'_>) {
+        let r = TypeRef {
+            path: path.clone(),
+            args: Vec::new(),
+        };
+        self.named(&r, mode, cx);
+    }
+
+    /// Names the declaration or the type parameter `r` does in `cx`, as
+    /// `mode`, and each argument as the declaration names its parameter.
+    fn named(&mut self, r: &TypeRef, mode: u8, cx: &Context<'_>) {
+        let loc = match self.sym.resolve(&r.path, cx) {
+            Some(Target::TypeParam) => {
+                let name = r.path.segments[0].as_str();
+                if let Some(p) = self.scope.iter_mut().rev().find(|p| p.0 == name) {
+                    p.1 |= mode;
+                }
+                return;
+            }
+            Some(Target::Decl(loc, _)) => loc.clone(),
+            _ => return,
+        };
+        let lib = self.sym.lib_of(&r.path, cx);
+        let Some(&i) = self.index.get(&(lib, loc)) else {
+            return;
+        };
+        self.hits.push((i, mode));
+        for (p, arg) in r.args.iter().enumerate() {
+            let mut named = 0;
+            for (b, bit) in BITS.into_iter().enumerate() {
+                if mode & bit != 0 {
+                    named |= self.sites[i].usage[b].get(p).copied().unwrap_or(0);
+                }
+            }
+            // A parameter no member names, and an argument of no parameter.
+            if mode & VALUE != 0 && self.sites[i].usage[0].get(p).is_none_or(|u| *u == 0) {
+                named |= VALUE;
+            }
+            if named != 0 {
+                self.ty(arg, named, cx);
+            }
+        }
+    }
+}
+
+/// Whether `m` is a property an index reads: an instance getter, or the
+/// `@js(index)` reader of an open map.
+pub fn is_property(m: &Member) -> bool {
+    !m.is_static && (matches!(m.kind, MemberKind::Get(_)) || m.indexing() == Some(Indexing::Get))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(name: &str) -> Location {
+        Location {
+            module: None,
+            path: name.split('.').map(Into::into).collect(),
+        }
+    }
+
+    fn real(src: &str, named: &[&str]) -> Reach {
+        let ir = crate::text::parse(&format!("ir 1;\n{src}")).unwrap();
+        let named: Vec<Location> = named.iter().map(|n| at(n)).collect();
+        reach(&ir, &[], Roots::Real { named: &named })
+    }
+
+    const MAPS: &str = "interface E { get type(): str; }
+        interface Read { get depth(): f64; }
+        interface Unread { get depth(): f64; }
+        interface Indexed { get detail(): Read; }
+        interface Keyed { get detail(): Unread; }
+        class Bus {
+          indexed<K in keyof Indexed>(type: K, value: Indexed[K] = Any);
+          keyed<K in keyof Keyed>(type: K);
+        }";
+
+    #[test]
+    fn an_index_reads_the_maps_properties_and_a_keyof_does_not() {
+        let r = real(MAPS, &[]);
+        assert_eq!(r.bits(&at("Indexed")), KEYED | PROPS);
+        assert_eq!(r.bits(&at("Keyed")), KEYED);
+        assert!(r.type_level(&at("Indexed")) && r.type_level(&at("Keyed")));
+        assert_eq!(r.via(None, &at("Read"), VALUE), Some("`Indexed`"));
+        // Nothing real reaches it: it is kept whole, as a value.
+        assert_eq!(
+            r.via(None, &at("Unread"), VALUE),
+            Some("no declaration: it is kept whole")
+        );
+        assert_eq!(r.via(None, &at("Keyed"), KEYED), Some("`Bus`"));
+    }
+
+    #[test]
+    fn what_nothing_real_reaches_is_a_value_with_what_it_names() {
+        let r = real(
+            "interface E { get type(): str; }
+             interface Held { get open(): E; }
+             interface Holder { get held(): Held; }
+             interface OnlyKeyed { get open(): E; }
+             interface Keyer { on<K in keyof OnlyKeyed>(k: K); }
+             on<K in keyof Held>(type: K);",
+            &[],
+        );
+        assert_eq!(r.bits(&at("Held")), KEYED | VALUE);
+        assert_eq!(r.via(None, &at("Held"), VALUE), Some("`Holder`"));
+        // A map only what is kept names is kept too: nothing real reaches it.
+        assert_eq!(r.bits(&at("OnlyKeyed")) & VALUE, VALUE);
+    }
+
+    #[test]
+    fn a_type_argument_is_reached_as_its_parameter_is_named() {
+        let r = real(
+            "interface E { get type(): str; }
+             interface Rec { @js(index) at(key: str): Any?; }
+             interface M { get open(): E; }
+             interface Inner { get open(): E; }
+             interface Held { get open(): E; }
+             interface Tagged { get open(): E; }
+             class Target<T: Rec> { on<K in keyof T>(k: K, f: fn(T[K] = Any)); }
+             class Mid<U: Rec> extends Target<U> {}
+             class Holder<T> { get held(): T; }
+             class Tag<T> {}
+             class Socket extends Target<M> {}
+             class Deep extends Mid<Inner> {}
+             take(h: Holder<Held>, t: Tag<Tagged>);",
+            &[],
+        );
+        assert_eq!(r.bits(&at("M")), KEYED | PROPS);
+        assert_eq!(r.bits(&at("Inner")), KEYED | PROPS);
+        assert_eq!(r.bits(&at("Rec")), KEYED | PROPS);
+        assert_eq!(r.bits(&at("Held")), VALUE);
+        // A parameter nothing names says nothing of its argument.
+        assert_eq!(r.bits(&at("Tagged")), VALUE);
+    }
+
+    #[test]
+    fn an_alias_is_reached_as_what_it_stands_for() {
+        let r = real(
+            "interface E { get type(): str; }
+             interface M { get open(): E; }
+             interface N { get open(): E; }
+             type A = M;
+             type B = N;
+             type Of<T> = T?;
+             on<K in keyof A>(k: K);
+             take(b: B, of: Of<E>);",
+            &[],
+        );
+        assert!(r.type_level(&at("M")));
+        assert_eq!(r.bits(&at("N")), VALUE);
+        assert_eq!(r.bits(&at("E")), VALUE);
+    }
+
+    #[test]
+    fn a_named_root_and_a_js_value_are_values() {
+        let src = "interface E { get type(): str; }
+             interface M { get open(): E; }
+             interface S { static make(): S; get open(): E; }
+             interface N { static const READ: u32 = 1; get open(): E; }
+             interface O { @js(object) new(); get open(): E?; }
+             class C { get open(): E; }
+             on<K in keyof M, J in keyof S, L in keyof O, I in keyof C, H in keyof N>(k: K, j: J, l: L, i: I, h: H);";
+        let r = real(src, &[]);
+        assert!(r.type_level(&at("M")) && r.type_level(&at("O")));
+        assert!(!r.type_level(&at("S")) && !r.type_level(&at("C")));
+        // A constant is of a JS value, as a static is.
+        assert!(!r.type_level(&at("N")));
+        assert!(!real(src, &["M"]).type_level(&at("M")));
+    }
+
+    #[test]
+    fn a_map_is_reached_through_the_one_that_extends_it() {
+        let r = real(
+            "interface E { get type(): str; }
+             interface Base { get abort(): E; }
+             interface Sub extends Base { get change(): E; }
+             interface Bag extends BaseBag { get own(): str?; }
+             interface BaseBag { get base(): str?; }
+             on<K in keyof Sub>(k: K, f: fn(Sub[K] = E));
+             has<K in keyof BaseBag>(k: K);
+             take(bag: Bag);",
+            &[],
+        );
+        assert_eq!(r.bits(&at("Base")), KEYED | PROPS);
+        assert_eq!(r.bits(&at("BaseBag")), KEYED | VALUE);
+    }
+
+    #[test]
+    fn the_stated_walk_is_from_every_declaration_but_a_type_interface() {
+        let ir = "ir 1;
+             interface E { get type(): str; }
+             type interface M { get open(): E; }
+             type interface Bad { get open(): E; }
+             interface Holder { get bad(): Bad; }
+             on<K in keyof M>(k: K);";
+        let ir = crate::text::parse(ir).unwrap();
+        let r = reach(&ir, &[], Roots::Stated);
+        assert_eq!(r.bits(&at("M")), KEYED);
+        assert_eq!(r.bits(&at("Bad")), VALUE);
+        assert_eq!(r.via(None, &at("Bad"), VALUE), Some("`Holder`"));
+    }
+}

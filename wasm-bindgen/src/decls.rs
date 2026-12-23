@@ -115,6 +115,50 @@ impl Mod {
     }
 }
 
+/// Drops from `file` each of the types `maps`, the output's `type
+/// interface`s, that nothing else of it names, by its identifier: a map
+/// no `_typed` twin is over and no type takes as an argument has no use
+/// in Rust.
+pub(crate) fn unnamed_maps(file: &mut syn::File, maps: &[String]) {
+    use proc_macro2::TokenTree;
+    use std::collections::HashMap;
+    fn count(tokens: TokenStream, counts: &mut HashMap<String, usize>) {
+        for t in tokens {
+            match t {
+                TokenTree::Ident(i) => *counts.entry(i.to_string()).or_default() += 1,
+                TokenTree::Group(g) => count(g.stream(), counts),
+                TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+            }
+        }
+    }
+    fn drop(items: &mut Vec<syn::Item>, unnamed: &dyn Fn(&syn::Ident) -> bool) {
+        for item in items.iter_mut() {
+            match item {
+                syn::Item::Mod(m) => {
+                    if let Some((_, items)) = &mut m.content {
+                        drop(items, unnamed);
+                    }
+                }
+                syn::Item::ForeignMod(block) => block
+                    .items
+                    .retain(|i| !matches!(i, syn::ForeignItem::Type(t) if unnamed(&t.ident))),
+                _ => {}
+            }
+        }
+        items.retain(|i| !matches!(i, syn::Item::ForeignMod(block) if block.items.is_empty()));
+    }
+    if maps.is_empty() {
+        return;
+    }
+    let mut counts = HashMap::new();
+    count(quote::ToTokens::to_token_stream(file), &mut counts);
+    let unnamed = |id: &syn::Ident| {
+        let name = id.to_string();
+        maps.contains(&name) && counts.get(&name).is_none_or(|n| *n <= 1)
+    };
+    drop(&mut file.items, &unnamed);
+}
+
 /// Whether `a` and `b` are overloads of one callable: one kind and JS
 /// name, or one element access.
 fn same_callable(a: &Member, b: &Member) -> bool {
@@ -628,8 +672,37 @@ impl<'a> Gen<'a> {
         out
     }
 
+    /// A `type interface`: the type alone, which no value is one of, for
+    /// what names it as a map. [`unnamed_maps`] drops one nothing names.
+    fn type_level(&self, c: &Class, at: &At<'_>) -> TokenStream {
+        let loc = at.loc(&c.name);
+        let id = self.type_ident(&loc);
+        let cx = self.class_cx(c, at);
+        let tparams = match self.declared_tparams(&c.tparams, None, &cx, at) {
+            Ok(tparams) => tparams,
+            Err(why) => {
+                self.not_bound(&c.name, &why);
+                return quote! {};
+            }
+        };
+        self.maps.borrow_mut().push(id.to_string());
+        let deprecated = crate::callables::deprecated_doc(&c.meta);
+        self.extern_block(
+            at,
+            quote! {
+                #deprecated
+                #[wasm_bindgen(is_type_of = |_| false)]
+                #[derive(Debug, Clone, PartialEq, Eq)]
+                pub type #id #tparams;
+            },
+        )
+    }
+
     /// A class or interface: its type and the members held with it.
     fn class(&self, c: &'a Class, at: &At<'a>, held: Held) -> TokenStream {
+        if c.type_level {
+            return self.type_level(c, at);
+        }
         let loc = at.loc(&c.name);
         let id = self.type_ident(&loc);
         let js = self.js_name(&loc);
@@ -1197,5 +1270,76 @@ mod tests {
             said,
             "`f`: no binding for the type `Unit`; skipped\n`g`: no binding for the type `Unit`; skipped"
         );
+    }
+
+    const MAP: &str = "ir 1;\ninterface E { get type(): str; }\ntype interface M { get open(): E; get close(): E; }\n";
+
+    #[test]
+    fn a_type_interface_is_the_bare_type_a_twin_is_over() {
+        let out = rust(
+            &format!("{MAP}on<K in keyof M>(type: K, f: fn(M[K] = E));"),
+            &GenerateOptions::default(),
+        );
+        has(&out, "#[wasm_bindgen]\nextern \"C\" {\n    # [wasm_bindgen (is_type_of = | _ | false)]\n    #[derive(Debug, Clone, PartialEq, Eq)]\n    pub type M;\n}\n");
+        has(&out, "pub fn on_typed<K: MapKey<M>>(");
+        has(&out, "impl MapKey<M> for Open {");
+        for bound in ["this: &M", "impl M ", "MBuilder", "-> M"] {
+            assert!(!out.contains(bound), "{bound} in\n{out}");
+        }
+    }
+
+    #[test]
+    fn a_type_interface_nothing_names_declares_nothing() {
+        // A keyed result has no twin, and a `keyof` alone no marker.
+        let out = rust(
+            &format!(
+                "{MAP}make<K in keyof M>(type: K): M[K] = E;\nhas<K in keyof M>(type: K): bool;"
+            ),
+            &GenerateOptions::default(),
+        );
+        assert!(!out.contains("M;") && !out.contains("MapKey"), "{out}");
+        has(&out, "pub fn make(r#type: &str) -> E;");
+    }
+
+    #[test]
+    fn a_featured_type_interface_gates_what_names_it() {
+        let ir = format!("{MAP}class Bus {{ on<K in keyof M>(type: K, f: fn(M[K] = E)); }}")
+            .replacen(
+                "type interface M",
+                "@feature(\"queues\")\ntype interface M",
+                1,
+            );
+        let out = rust(&ir, &GenerateOptions::new().features(true));
+        has(&out, "#[cfg(feature = \"queues\")]\n#[wasm_bindgen]\nextern \"C\" {\n#[doc = \" *This API requires the crate feature `queues`.*\"]\n# [wasm_bindgen (is_type_of = | _ | false)]");
+        has(
+            &out,
+            "#[cfg(feature = \"queues\")]\nimpl MapKey<M> for Open {",
+        );
+        has(&out, "#[cfg(feature = \"queues\")]\n#[doc = \" *This API requires the crate feature `queues`.*\"]\npub fn on_typed<K: MapKey<M>>");
+        has(
+            &out,
+            "pub fn on(this: &Bus, r#type: &str, f: &Function<fn(E) -> Undefined>);",
+        );
+    }
+
+    #[test]
+    fn a_libs_type_interface_is_declared_for_what_names_the_lib() {
+        let ir = format!("{MAP}has<K in keyof M>(type: K): bool;").replacen(
+            "ir 1;",
+            "ir 1;\nlib maps;",
+            1,
+        );
+        has(&rust(&ir, &GenerateOptions::default()), "pub type M;");
+    }
+
+    #[test]
+    fn a_type_interface_a_type_takes_is_declared() {
+        let ir = format!(
+            "{MAP}interface Rec {{ @js(index) at(key: str): Any?; }}\nclass Target<T: Rec> {{ on<K in keyof T>(k: K, f: fn(T[K] = Any)); }}\nclass Socket extends Target<M> {{}}\n@deprecated(\"Use `M`.\")\ntype interface Old {{ get open(): E; }}\nclass Past extends Target<Old> {{}}"
+        );
+        let out = rust(&ir, &GenerateOptions::default());
+        has(&out, "pub type M;");
+        // A type's deprecation is a line of its doc, as any type's is.
+        has(&out, "#[doc = \" **Deprecated:** Use `M`.\"]\n    # [wasm_bindgen (is_type_of = | _ | false)]\n    #[derive(Debug, Clone, PartialEq, Eq)]\n    pub type Old;");
     }
 }

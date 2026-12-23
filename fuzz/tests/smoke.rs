@@ -115,7 +115,12 @@ const CONSTRUCTS: &[&str] = &[
     "Deprecated",
 ];
 
-/// The constructs of `CONSTRUCTS` that `generate` never writes.
+/// What a field states that no construct's name says, as the debug
+/// rendering has it: a `type interface` (§4).
+const STATED: &[&str] = &["type_level: true"];
+
+/// The constructs of `CONSTRUCTS` that `generate` never writes, and what
+/// of `STATED` it never states.
 fn never_generated(generate: fn(&mut Source) -> ts_gen_abi::ir::Ir) -> Vec<&'static str> {
     let mut seen = String::new();
     for seed in 0..2000 {
@@ -125,7 +130,8 @@ fn never_generated(generate: fn(&mut Source) -> ts_gen_abi::ir::Ir) -> Vec<&'sta
     let words: std::collections::HashSet<&str> =
         seen.split(|c: char| !c.is_alphanumeric()).collect();
     let missing = CONSTRUCTS.iter().filter(|c| !words.contains(**c));
-    missing.copied().collect()
+    let unstated = STATED.iter().filter(|s| !seen.contains(**s));
+    missing.chain(unstated).copied().collect()
 }
 
 /// The generator reaches every construct of the model, so no production of
@@ -259,6 +265,135 @@ fn classes_implement_interfaces() {
         }
     }
     assert_eq!(reached, [true; 5]);
+}
+
+/// A valid IR names a `type interface` each way no value of it crosses
+/// (§4): as the map of a `keyof`, of a type parameter bounded by it too,
+/// and of an index, as the parent of another, and as the argument of a
+/// class that reads its parameter as a map alone, in a parent and in a
+/// signature. One extends a map a value is, one is an open map, one is
+/// declared in each container, and one is named by nothing.
+#[test]
+fn type_interfaces_are_named_each_way() {
+    use std::collections::BTreeSet;
+    use ts_gen_abi::ir::{Bound, Class, Decl, Indexing, Member, Type};
+    type Found<'a> = Vec<(&'static str, &'a Class)>;
+    fn classes<'a>(items: &'a [Decl], at: &'static str, out: &mut Found<'a>) {
+        for d in items {
+            match d {
+                Decl::Class(c) => out.push((at, c)),
+                Decl::Namespace(n) => classes(&n.items, "a namespace", out),
+                Decl::Module(m) => classes(&m.items, "a module", out),
+                _ => {}
+            }
+        }
+    }
+    fn functions<'a>(items: &'a [Decl], out: &mut Vec<&'a Member>) {
+        for d in items {
+            match d {
+                Decl::Member(m) => out.push(m),
+                Decl::Namespace(n) => functions(&n.items, out),
+                Decl::Module(m) => functions(&m.items, out),
+                _ => {}
+            }
+        }
+    }
+    // The declaration a type names, each of which has a name of its own,
+    // and what bounds the type parameter `M` where it names that.
+    fn named<'a>(t: &'a Type, bound: Option<&'a Bound>) -> Option<(&'a String, bool)> {
+        let Type::Named(r) = t else { return None };
+        match bound {
+            Some(Bound::Subtype(b)) if r.path.segments == ["M"] => {
+                named(b, None).map(|(name, _)| (name, true))
+            }
+            _ => r.path.segments.last().map(|name| (name, false)),
+        }
+    }
+    let mut reached = BTreeSet::new();
+    for seed in 0..2000 {
+        let bytes = seed_bytes(seed);
+        let ir = valid::ir(&mut Source::new(&bytes));
+        let (mut found, mut free) = (Vec::new(), Vec::new());
+        classes(&ir.items, "the top level", &mut found);
+        functions(&ir.items, &mut free);
+        let methods = found.iter().flat_map(|(_, c)| {
+            let bound = c.tparams.first().and_then(|p| p.bound.as_ref());
+            c.members.iter().map(move |m| (m, bound))
+        });
+        let mut uses: Vec<(String, &'static str)> = Vec::new();
+        for (m, bound) in methods.chain(free.iter().map(|m| (*m, None))) {
+            let mut types: Vec<(Type, &'static str)> = Vec::new();
+            for p in &m.tparams {
+                if let Some(Bound::KeyOf(map)) = &p.bound {
+                    types.push((map.clone(), "a `keyof`"));
+                }
+            }
+            for t in m.params.iter().map(|p| &p.ty).chain([&m.result]) {
+                t.walk(&mut |t| match t {
+                    Type::Index(map, ..) => types.push(((**map).clone(), "an index")),
+                    Type::Named(r) => {
+                        let args = r.args.iter().cloned();
+                        types.extend(args.map(|arg| (arg, "an argument of a signature")));
+                    }
+                    _ => {}
+                });
+            }
+            for (t, way) in &types {
+                let Some((name, bounded)) = named(t, bound) else {
+                    continue;
+                };
+                let name = name.clone();
+                uses.extend(bounded.then(|| (name.clone(), "a bound")));
+                uses.push((name, *way));
+            }
+        }
+        let map = |name: &String| found.iter().any(|(_, c)| c.type_level && c.name == *name);
+        for (at, c) in &found {
+            for parent in &c.extends {
+                let name = parent.path.segments.last().unwrap();
+                match c.type_level {
+                    true if map(name) => uses.push((name.clone(), "a parent")),
+                    true => drop(reached.insert("a child of a value's map")),
+                    false => {
+                        let args = parent.args.iter().filter_map(|arg| named(arg, None));
+                        let args = args.map(|(name, _)| name.clone());
+                        uses.extend(args.map(|name| (name, "an argument of a parent")));
+                    }
+                }
+            }
+            if c.type_level {
+                reached.insert(at);
+                let open = |m: &Member| m.indexing() == Some(Indexing::Get);
+                reached.extend(c.members.iter().any(open).then_some("an open map"));
+            }
+        }
+        let unnamed =
+            |(_, c): &(&str, &Class)| c.type_level && !uses.iter().any(|(name, _)| *name == c.name);
+        reached.extend(found.iter().any(unnamed).then_some("named by nothing"));
+        reached.extend(
+            uses.iter()
+                .filter(|(name, _)| map(name))
+                .map(|(_, way)| *way),
+        );
+    }
+    let reached: Vec<&str> = reached.into_iter().collect();
+    assert_eq!(
+        reached,
+        [
+            "a `keyof`",
+            "a bound",
+            "a child of a value's map",
+            "a module",
+            "a namespace",
+            "a parent",
+            "an argument of a parent",
+            "an argument of a signature",
+            "an index",
+            "an open map",
+            "named by nothing",
+            "the top level",
+        ]
+    );
 }
 
 /// A constant is of each number scalar at each edge of what it holds

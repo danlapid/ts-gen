@@ -46,6 +46,7 @@ and `tests/lower/*.d.ts`, each paired with its `<name>.tw`).
 * [Type aliases](#type-aliases)
 * [Enums](#enums)
 * [Type-level evaluation](#type-level-evaluation)
+* [Reach](#reach)
 * [Synthesized names](#synthesized-names)
 * [Duplicate identifiers](#duplicate-identifiers)
 * [`--provides` results](#--provides-results)
@@ -2490,7 +2491,8 @@ the IR's ([IR.md §13](IR.md#13-boxes-reference-wire-types-and-generics)):
 `pick<T: Cursor>(): T`, `class Chained<A = Str, B = A, C = F64>`. A
 parameter bounded by `keyof` a map that an indexed access reads is a
 [key](IR.md#keys): `addEventListener<Type in keyof EventMap>(type: Type,
-handler: fn(EventMap[Type] = Event))`.
+handler: fn(EventMap[Type] = Event))`. A map that nothing names but
+a `keyof` and an index is a [`type interface`](#reach).
 
 ### What a lookup reads as with its key erased
 
@@ -3828,6 +3830,174 @@ interface Sized { … }            // size?
   methods is `Widget`, since a method has no property type), and `keyof`,
   indexed access and mapped types read as `Any`. An unconstrained
   type parameter is the usual cause.
+
+## Reach
+
+What a declaration binds follows from how what exists at runtime
+reaches it. A class, a function and a variable are there to call; an
+interface is only what a signature says of a value, and a map
+(`WebSocketEventMap`, `HTMLElementTagNameMap`) is one that no value ever
+is. The producer walks the IR from what is real, and states an interface
+the walk reaches only as a map a [`type
+interface`](IR.md#type-interfaces): its properties, for `keyof` and an
+index to read, and nothing a value would need.
+
+```ts
+interface Event { readonly type: string }
+interface CloseEvent extends Event { readonly code: number }
+interface SocketEventMap {
+  close: CloseEvent;
+  open: Event;
+}
+interface ListenOptions { once?: boolean }
+
+declare class Socket {
+  addEventListener<K extends keyof SocketEventMap>(
+    type: K,
+    listener: (event: SocketEventMap[K]) => void,
+    options?: ListenOptions,
+  ): void;
+}
+```
+
+```
+type interface SocketEventMap {
+  get close(): CloseEvent;
+  get open(): Event;
+}
+
+interface ListenOptions {
+  @js(object)
+  new();
+  get once(): bool?;
+  set once(value: bool);
+}
+
+class Socket {
+  addEventListener<K in keyof SocketEventMap>(type: K, listener: fn(SocketEventMap[K] = Event)) throws;
+  addEventListener<K in keyof SocketEventMap>(type: K, listener: fn(SocketEventMap[K] = Event), options: ListenOptions) throws;
+}
+```
+
+`Socket` is real. Its `options` parameter takes a `ListenOptions`, which
+is so a value: the dictionary it was, with its constructor and setter.
+`SocketEventMap` is named by the `keyof` and by the index alone, and has
+lost its `new` and its setters; the index reads `CloseEvent` and
+`Event`, which a listener is called with, so they are values.
+
+**Roots** are what exists at runtime, and nothing else:
+
+* a global: a function, a variable or a constant of the top level, of a
+  namespace or of a `declare module`, and a class. An interface or an
+  enum that has a JS value of its own is one too: a static, or a
+  constructor that calls one (an interface merged with a `declare var`,
+  see [`var X: { new(...): T }` patterns](#var-x--new-t--patterns));
+* an import, a declaration of a `declare module`, by the same rule;
+* an export, what [`--provides`](#--provides-results) states the module
+  gives to JS;
+* a declaration the user names one (below).
+
+An interface and a type alias are never roots: nothing of them is there
+at runtime.
+
+**Edges** lead from a reached declaration to what it names:
+
+| edge | from | to |
+|---|---|---|
+| value | a parameter, a result, a property, a thrown type, a parent (`extends`, `implements`), an associated type's rows, an arm's payload; a callback's parameters and result; the element of an array, a tuple or a promise | the type named, as a value |
+| type-only | `K extends keyof M` | `M`, as a map |
+| type-only | `M[K]` | `M`, as a map |
+| value | `M[K]`, wherever it is written | the types of `M`'s properties, and of its parents' |
+| value | `M[K] = T` | `T`, as the index is reached |
+
+* The walk is transitive from the roots, and not syntactic: a member of
+  a declaration is followed only once the declaration is reached as a
+  value. A map's property types are reached where the map is indexed,
+  and not where it is only keyed or only declared.
+* A map reached as one reaches its parents as maps: `interface
+  TaskEventMap extends WireEventMap`, keyed, makes neither a value. A
+  declaration reached as a value reaches its parents as values, so a
+  dictionary that a value-reached dictionary extends is a value however
+  its own keys are named.
+* A type argument is reached as its parameter is named. In `class
+  EventTarget<M> { on<K extends keyof M>(type: K, listener: (e: M[K])
+  => void): void }` the parameter is a map alone, so
+  `EventTarget<WebSocketEventMap>` reaches `WebSocketEventMap` as a map,
+  through `class WebSocket extends EventTarget<WebSocketEventMap>` just
+  as well. A parameter that a member takes or returns is a value, and so
+  is one nothing names: the argument may be what a member the IR doesn't
+  state is typed by. A parameter's constraint and default are reached as
+  the parameter is.
+* A type alias is the type it stands for, reached as the alias is.
+* The lookup of a chain (`M[K]["inputs"]`) reads a property of a
+  property: `M` is a map and what its properties are typed are values.
+* A lib's ([`--with`](IR.md#lib-irs)) declarations are followed as the
+  IR's are where they are maps and aliases. A lib's class reached as a
+  value isn't followed: the lib binds its own members, and its IR states
+  which of its interfaces are type-level, which the IR that names them
+  is held to. A lib (`--emit-lib`) is walked from its `--root`
+  declarations as well.
+
+**States.** After the walk each interface is one of three:
+
+| reached | it is | binds |
+|---|---|---|
+| as a value | an `interface` | everything, as before |
+| as a map alone | a `type interface` | its property getters, for `keyof` and an index to read: no object constructor, no setter, no method, no `instance` test |
+| by nothing | an `interface` | everything, as before |
+
+What nothing reaches is kept whole, with what it names: once the roots
+are followed, each declaration no root reaches is followed as a value,
+so an interface that only an unreached interface takes stays the
+dictionary it is. A map that only an unreached declaration keys is
+unreached itself, and kept whole too: `interface Document {
+createElement<K extends keyof HTMLElementTagNameMap>(tagName: K):
+HTMLElementTagNameMap[K] }` with no `declare var Document` keeps
+`HTMLElementTagNameMap` an `interface`. So does lib.dom's own `type
+ElementTagNameMap = HTMLElementTagNameMap & Pick<SVGElementTagNameMap,
+…>`, an interface that extends the map and that nothing names: whole,
+it has its parent's properties to set. Only an interface changes: a
+class, an enum and an alias are as they were however they are reached.
+
+A `type interface` keeps its `@feature` and `@deprecated`, its type
+parameters and its parents. It is its interface wherever a name is
+resolved, so `keyof`, an index and what a lookup reads [with its key
+erased](#what-a-lookup-reads-as-with-its-key-erased) are unchanged.
+
+### Naming a root
+
+A declaration named as a root is reached as a value, whatever else
+reaches it:
+
+* `ts-gen --root Name`, an IR path (`Name`, `ns.Name`,
+  `"module".Name`) or the JS name of a global. A name that is no class,
+  interface, enum or alias of the input is an error;
+* a declaration name given to the generator's `--export` (`--
+  --export Name`): what a user asks to be exported is wanted whole.
+
+```sh
+ts-gen --input socket.d.ts --root SocketEventMap
+```
+
+keeps `SocketEventMap` the dictionary it was.
+
+The walk reads the declarations alone, so a value that crosses where
+they name no type is one it can't see: through `any`, `unknown` or
+`object`, through a `typeof` query (read as `Any`), through a type the
+producer [widened](#ir-lowering-warnings), or out of JS the declarations
+don't describe. An interface that is indexed somewhere and whose values
+cross only so is reduced wrongly:
+
+```ts
+interface Settings { depth: number; label: string }
+declare function get<K extends keyof Settings>(key: K): Settings[K];
+declare function all(): any; // a `Settings`
+```
+
+`Settings` is a `type interface` here, and a `Settings` read out of
+`all()` has no getter to read `depth` with. `--root Settings` is the way
+out. An interface nothing indexes or keys isn't affected: unreached, it
+is kept whole.
 
 ## Synthesized names
 

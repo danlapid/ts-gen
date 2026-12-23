@@ -138,7 +138,9 @@ struct Cli {
     #[arg(long = "emit-lib", value_name = "NAME", requires = "root")]
     emit_lib: Option<String>,
 
-    /// A root declaration of `--emit-lib`, by global name.
+    /// A declaration a value is one of, whatever reaches it (IR.md §4):
+    /// it is no `type interface`. With `--emit-lib`, a root declaration
+    /// of the lib, by global name.
     #[arg(long = "root", num_args = 1.., value_delimiter = ',')]
     root: Vec<String>,
 
@@ -458,13 +460,26 @@ fn lower(cli: &Cli, inputs: &[PathBuf], libs: &[Ir]) -> Result<Input> {
     if let Some(spec) = &cli.provides {
         opts.provides = ts_gen::provides::resolve(spec, &module, &mut gctx)?;
     }
-    if let Some(name) = &cli.emit_lib {
-        opts.lib = Some(ts_gen::lower::LibOptions {
-            name: name.clone(),
-            roots: cli.root.clone(),
-        });
+    match &cli.emit_lib {
+        Some(name) => {
+            opts.lib = Some(ts_gen::lower::LibOptions {
+                name: name.clone(),
+                roots: cli.root.clone(),
+            })
+        }
+        None => opts.roots = cli.root.clone(),
     }
+    // A declaration a generator is told to export by name is one too.
+    opts.roots
+        .extend(input::exported_names(&cli.generator_args));
     let lowered = ts_gen::lower::lower_with(&module, &gctx, &opts);
+    if cli.emit_lib.is_none() {
+        for root in &cli.root {
+            if !ts_gen::lower::names_declaration(&lowered.ir, libs, root) {
+                bail!("--root: `{root}` names no class, interface, enum or alias of the input");
+            }
+        }
+    }
     for d in &lowered.diagnostics {
         eprintln!("[ts-gen] ir: {d}");
     }
