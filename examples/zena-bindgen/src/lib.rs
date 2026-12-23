@@ -629,6 +629,17 @@ fn pass(
         lg.assign_names();
         lg.assign_specs();
         lg.lib_tags();
+        // An enum's case classes are named as it is declared.
+        lg.enums()?;
+        let mut arms: Vec<((String, i64), String)> = lg.arms.into_iter().collect();
+        arms.sort();
+        for ((path, index), name) in arms {
+            // As a name below: a path is its first declaration's.
+            if !g.names.contains_key(&path) {
+                let local = g.lib_name(&lib.module, &name);
+                g.arms.insert((path, index), local);
+            }
+        }
         let mut tags: Vec<(String, Tag)> = lg.tags.into_iter().collect();
         tags.sort_by(|a, b| a.0.cmp(&b.0));
         for (path, tag) in tags {
@@ -720,6 +731,7 @@ impl<'a> Gen<'a> {
             layouts,
             opts,
             names: HashMap::new(),
+            arms: HashMap::new(),
             used: RESERVED.iter().map(|s| s.to_string()).collect(),
             decls: Vec::new(),
             externs: String::new(),
@@ -791,6 +803,9 @@ struct Gen<'a> {
     member_keys: HashMap<String, Vec<(String, bool)>>,
     /// Zena names by canonical location (`key::location`).
     names: HashMap<String, String>,
+    /// The case classes of payload enums' arms, by the enum's canonical
+    /// location and the arm's index. A lib's are the lib's, imported.
+    arms: HashMap<(String, i64), String>,
     used: HashSet<String>,
     decls: Vec<DeclRef<'a>>,
     externs: String,
@@ -1724,7 +1739,7 @@ impl<'a> Gen<'a> {
             Shape::Payload { .. } => {
                 let _ = writeln!(s, "export sealed class {name} {{");
                 for a in &layout.arms {
-                    let case = self.arm_class(name, a);
+                    let case = self.arm_class(name, layout, a);
                     arm_doc(&mut s, a);
                     if a.payload.is_empty() {
                         let _ = writeln!(s, "  case {case}");
@@ -1756,13 +1771,14 @@ impl<'a> Gen<'a> {
 
     /// The variant class of an arm: `<Enum><Arm>`, since variants share
     /// the module's namespace.
-    fn arm_class(&mut self, enum_name: &str, arm: &ArmLayout) -> String {
-        let key = format!("arm:{enum_name}.{}", arm.index);
-        if let Some(n) = self.names.get(&key) {
+    fn arm_class(&mut self, enum_name: &str, layout: &EnumLayout, arm: &ArmLayout) -> String {
+        let key = (layout.path.clone(), arm.index);
+        if let Some(n) = self.arms.get(&key) {
+            self.note_lib(n);
             return n.clone();
         }
         let n = unique(&mut self.used, format!("{enum_name}{}", ident(&arm.name)));
-        self.names.insert(key, n.clone());
+        self.arms.insert(key, n.clone());
         n
     }
 
@@ -5032,7 +5048,7 @@ impl<'a> Gen<'a> {
                 None if a.payload.is_empty() => "none".to_string(),
                 None => format!("some<{}>({})", self.surface(&a.payload[0])?, vals[0]),
                 Some(e) => {
-                    let case = self.arm_class(e, a);
+                    let case = self.arm_class(e, layout, a);
                     format!("new {case}({})", vals.join(", "))
                 }
             };
@@ -5111,7 +5127,7 @@ impl<'a> Gen<'a> {
                     (format!("v is Some<{inner}>"), Some("v.value".to_string()))
                 }
                 Some(e) => {
-                    let case = self.arm_class(e, a);
+                    let case = self.arm_class(e, layout, a);
                     (format!("v is {case}"), Some(format!("(v as {case})")))
                 }
             };

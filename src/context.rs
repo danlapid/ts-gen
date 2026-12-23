@@ -64,6 +64,10 @@ pub struct GlobalContext {
     /// place (`NonNullable<"a" | "b">`, `Partial<D>`): none of them is one
     /// the source declares.
     pub evaluated_type_ids: std::collections::HashSet<TypeId>,
+    /// The interfaces hoisted from a type a member writes in place: the
+    /// object type of a parameter, the wrapper of an `Iterable` return.
+    /// The source declares none of them either.
+    pub hoisted_type_ids: std::collections::HashSet<TypeId>,
     /// Scopes of every `declare module "x"`, by specifier: the module's
     /// exports scope and each block's own.
     pub ambient_module_scopes: std::collections::HashMap<String, Vec<ScopeId>>,
@@ -201,6 +205,7 @@ impl GlobalContext {
             pending_imports: Vec::new(),
             builtin_type_ids: std::collections::HashSet::new(),
             evaluated_type_ids: std::collections::HashSet::new(),
+            hoisted_type_ids: std::collections::HashSet::new(),
             ambient_module_scopes: std::collections::HashMap::new(),
             ambient_modules: std::collections::HashMap::new(),
             block_exports: std::collections::HashMap::new(),

@@ -302,6 +302,11 @@ ts-gen --input types.d.ts --annotate types/features.d.ts --output src/bindings.r
   -- --cargo-features features.toml
 ```
 
+`workers/workers.tw` is the IR of `@cloudflare/workers-types` with the
+feature of each API stated, by the side file `workers/features.d.ts`: a
+binding a Worker has by its configuration (`kv`, `r2`, `d1`, `ai`) or a
+module it imports, and none for what every Worker's global scope has.
+
 Keep `T | null | undefined` three-state. By default a return, awaited value or
 getter admitting `null`, `undefined` or both reads as `Option<T>`, and a
 `T | null | undefined` write passes `undefined`. With the flag the producer

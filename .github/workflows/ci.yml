@@ -223,9 +223,10 @@ jobs:
     - uses: extractions/setup-just@v2
     - run: just test-features
 
-  # Real declaration files, workers-types as integration-tests/package.json
-  # pins it and lib.dom as dom/dom.tw: the Rust generated from them compiles
-  # against both js-sys APIs.
+  # Real declaration files, each as its IR: workers-types as workers/workers.tw,
+  # of the file integration-tests/package.json pins, and lib.dom as dom/dom.tw.
+  # The Rust generated from them compiles against both js-sys APIs, and
+  # workers-types gated on its features with none, each alone and all.
   test_corpus_api:
     name: Test (corpus, ${{ matrix.corpus }}, ${{ matrix.api }} js-sys)
     runs-on: ubuntu-latest
@@ -234,6 +235,9 @@ jobs:
       matrix:
         corpus: [workers_types, workers_types_mono, dom]
         api: [stable, unstable]
+        include:
+        - corpus: workers_types_features
+          api: stable
     steps:
     - uses: actions/checkout@v4
     - uses: dtolnay/rust-toolchain@stable

@@ -52,6 +52,15 @@ dom/                           # the web platform, as TypeScript writes WebIDL
                                #   WebIDL's widths and constructors and the throws of `throws.txt`:
                                #   the corpus check compiles its Rust, and the `webidl_*` tests run it
 
+workers/                       # the Workers runtime, as `@cloudflare/workers-types` declares it
+├── workers-types-<version>/   # its `index.d.ts`, vendored, with the patch applied
+├── workers-types.patch        # what the vendored file corrects of upstream's
+├── features.d.ts              # the feature of each API, a `--annotate` side file of `@tw-feature` tags
+├── workers.d.ts               # the `//! @ts-gen` flags `workers.tw` is lowered under
+└── workers.tw                 # `index.d.ts` lowered against std by `tests/workers.rs`, under the
+                               #   features of `features.d.ts`: the corpus check compiles its Rust,
+                               #   default, mono and gated on each feature
+
 wasm-bindgen/                  # the `ts-gen-wasm-bindgen` crate: IR → Rust source, a transformer
 ├── src/                       #   over the IR's AST and scope analysis; depends on `ts-gen-abi` alone
 │   ├── lib.rs                 # entry, `generate_from_ir(...)`; `Gen`, the state of one run
@@ -88,6 +97,7 @@ tests/
 │                              #   the Kotlin and Zena generators' tests take
 ├── lower.rs                   # the producer's snapshots: `.d.ts` → `.tw`, in both directories
 ├── dom.rs                     # `dom/dom.tw`, from `lib.dom.d.ts`, the WebIDL and `dom/throws.txt`
+├── workers.rs                 # `workers/workers.tw`, from workers-types' `index.d.ts`
 ├── common/                    # what the two share: a fixture's parse and its IR's text
 └── cli.rs                     # the `ts-gen` binary, with stand-in generators
 
@@ -200,6 +210,18 @@ Four layers:
      call, and by counts of what was stated and of the WebIDL's sites
      left as they were, by why. A path of the list that names nothing
      fails the test, as does a write of what has no setter.
+   * The workers' (`cargo test -p ts-gen --test workers`):
+     `workers/workers.d.ts` is lowered as a fixture is, into
+     `workers/workers.tw`, the whole of `@cloudflare/workers-types`,
+     whose Rust no snapshot holds. Its header exports the globals of
+     `index.d.ts` and each module it declares. `workers/features.d.ts`
+     is layered on it as any `--annotate` side file is, and states the
+     feature of each API: a binding a Worker has by its configuration
+     (`kv`, `r2`, `ai`) or a module it imports (`sockets`), named as the
+     product is. What every Worker's global scope has is under none. The
+     IR is headed by how many declarations each feature has, and by the
+     names of those the file declares under none, so a declaration an
+     upgrade adds shows there until it is given one.
    * The generator's (`cargo test -p ts-gen-wasm-bindgen --test snapshot`):
      every `tests/fixtures/<name>.tw` is rendered by the
      `ts-gen-wasm-bindgen` binary under each configuration in
@@ -207,8 +229,9 @@ Four layers:
      `--experimental-generic-mono --fallible`) into
      `tests/snapshots/<name>/`. It reads no `.d.ts`.
 
-   Re-bless with `just test-overwrite`, which blesses `dom/dom.tw`, the
-   IRs and then what is generated from them. A `.tw` diff is a
+   Re-bless with `just test-overwrite`, which blesses `dom/dom.tw`,
+   `workers/workers.tw`, the IRs and then what is generated from them.
+   A `.tw` diff is a
    producer change and an `.rs` diff without one a generator change;
    either should match a documented convention change — silently
    diff-only PRs are a smell.
@@ -236,19 +259,26 @@ Four layers:
    caller a warning.
 4. **Corpus check** (`just test-corpus`) — the whole pipeline on real
    declaration files: `@cloudflare/workers-types` (default and mono),
-   at the version `integration-tests/package.json` pins, and TypeScript's
+   as `workers/workers.tw`, and TypeScript's
    `lib.dom.d.ts` (`--fallible`), as `dom/dom.tw`, generate Rust that
    `cargo check` accepts for
    `wasm32`, against the stable js-sys API and the unstable one. Nothing
    is snapshotted. A construct the fixtures lack that
    breaks here gets a fixture of its own.
+   `just test-corpus workers_types_features` generates workers-types
+   under `--cargo-features` and checks it with no feature, with each
+   alone and with all of them, under `-D warnings`: an item gated on too
+   little is an error with some feature alone. The table beside the
+   bindings is the crate's features there, through
+   `TS_GEN_CORPUS_FEATURES`.
 
-The workers-types that both the corpus check and
-`tests/fixtures/workers-types.d.ts` read is upstream's file with
-`tests/fixtures/workers-types.patch` applied, which corrects a
+The workers-types `workers/workers.tw` is lowered from,
+`workers/workers-types-<version>/index.d.ts`, is upstream's file with
+`workers/workers-types.patch` applied, which corrects a
 declaration that doesn't hold at runtime: `R2Object`, declared a class,
-is no global of workerd, so it is an interface. The recipe fails when
-the patch no longer applies, and a refreshed fixture has it applied.
+is no global of workerd, so it is an interface. The corpus check fails
+when the patch no longer applies, or when the file isn't what
+`integration-tests/package.json` pins with it applied.
 
 ## Pipeline
 

@@ -1767,6 +1767,13 @@ impl<'a> Lowerer<'a> {
         // An overload `settle_unions` leaves to derive names nothing the
         // one it derives from doesn't.
         unnamed::sweep(&mut ir, &self.opts.with, &made_up);
+        // What the parse makes up stays, named or not: the declaration of
+        // a type it evaluates, the interface of one written in place.
+        let mut made_up = made_up;
+        let gctx = self.gctx;
+        let parsed = (gctx.evaluated_type_ids.iter()).chain(&gctx.hoisted_type_ids);
+        let parsed = parsed.filter_map(|id| self.info.get(id));
+        made_up.extend(parsed.map(|info| info.place.owner(Some(&info.name))));
         for name in std::mem::take(&mut self.nowhere) {
             let stays = |d: &abi::Decl| matches!(d, abi::Decl::Class(c) if c.name == name);
             if ir.items.iter().any(stays) {
@@ -1780,7 +1787,15 @@ impl<'a> Lowerer<'a> {
         // Where the arms a read can't tell apart are warned of, ahead of
         // what naming the unions warns of.
         let reads = self.diagnostics.len();
+        let declared = unnamed::declared(&ir);
         let (warnings, written) = kinds::name_unions(&mut ir, &self.opts.with);
+        // An enum declared here is made up: an alias's own is where the
+        // alias was.
+        made_up.extend(
+            unnamed::declared(&ir)
+                .into_iter()
+                .filter(|at| !declared.contains(at)),
+        );
         for warning in warnings {
             self.warn(warning);
         }
@@ -1802,6 +1817,7 @@ impl<'a> Lowerer<'a> {
             self.warn(warning);
         }
         walk::metas(&mut ir.items, &mut state);
+        unnamed::features(&mut ir, &self.opts.with, &made_up);
         Lowered {
             ir,
             diagnostics: self.diagnostics,

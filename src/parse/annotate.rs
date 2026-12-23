@@ -6,7 +6,8 @@
 
 use crate::context::{GlobalContext, TypeId};
 use crate::ir::{
-    AbiScalar, FunctionDecl, Member, Module, Param, Throws, TypeKind, TypeParam, TypeRef,
+    AbiScalar, FunctionDecl, Member, Module, ModuleContext, Param, Throws, TypeKind, TypeParam,
+    TypeRef,
 };
 use crate::parse::docs::Stated;
 use crate::parse::scope::ScopeArena;
@@ -31,13 +32,14 @@ pub fn apply(
         .filter(|aid| !agctx.evaluated_type_ids.contains(aid));
     for &aid in written {
         let adecl = agctx.get_type(aid);
+        let at = &adecl.module_context;
         // A function's are each overload's, which `apply_function` states.
         let features = match &adecl.kind {
             TypeKind::Function(_) => Vec::new(),
             _ => Stated::of(&adecl.doc).features,
         };
         if !features.is_empty() {
-            match find_like(gctx, module, &adecl.kind) {
+            match find_like(gctx, module, at, &adecl.kind) {
                 Ok(id) => state_features(&mut gctx.get_type_mut(id).doc, &features),
                 Err(e) => {
                     errors.push(e);
@@ -52,6 +54,7 @@ pub fn apply(
                 apply_function(
                     gctx,
                     module,
+                    at,
                     &agctx.scopes,
                     adecl.doc.as_deref(),
                     f,
@@ -64,10 +67,11 @@ pub fn apply(
             // This is its only lookup, so it reports a missing or
             // ambiguous name itself (`apply_members` does for the rest).
             TypeKind::TypeAlias(a) if a.type_params.iter().any(|tp| tp.default.is_some()) => {
-                match find_decl(gctx, module, &a.name) {
+                match find_decl(gctx, module, at, &a.name) {
                     Ok(_) => apply_type_param_defaults(
                         gctx,
                         module,
+                        at,
                         &a.name,
                         &a.type_params,
                         &mut errors,
@@ -98,9 +102,9 @@ pub fn apply(
         // A type the side file tags may be one with no members to match:
         // an enum, an alias.
         if features.is_empty() || !members.is_empty() {
-            apply_members(gctx, module, &agctx.scopes, name, members, &mut errors);
+            apply_members(gctx, module, at, &agctx.scopes, name, members, &mut errors);
         }
-        apply_type_param_defaults(gctx, module, name, type_params, &mut errors);
+        apply_type_param_defaults(gctx, module, at, name, type_params, &mut errors);
     }
     // A module's features are those of each of its blocks, so its first
     // takes the side file's.
@@ -132,6 +136,7 @@ fn state_features(doc: &mut Option<String>, features: &[String]) {
 fn apply_function(
     gctx: &mut GlobalContext,
     module: &Module,
+    at: &ModuleContext,
     scopes: &ScopeArena,
     doc: Option<&str>,
     f: &FunctionDecl,
@@ -160,7 +165,7 @@ fn apply_function(
     if side.is_empty() {
         return;
     }
-    let id = match find_decl(gctx, module, &f.js_name) {
+    let id = match find_decl(gctx, module, at, &f.js_name) {
         Ok(id) => id,
         Err(e) => {
             errors.push(e);
@@ -222,6 +227,7 @@ fn apply_function(
 fn apply_type_param_defaults(
     gctx: &mut GlobalContext,
     module: &Module,
+    at: &ModuleContext,
     name: &str,
     side: &[TypeParam],
     errors: &mut Vec<String>,
@@ -229,7 +235,7 @@ fn apply_type_param_defaults(
     if side.iter().all(|tp| tp.default.is_none()) {
         return;
     }
-    let Ok(id) = find_decl(gctx, module, name) else {
+    let Ok(id) = find_decl(gctx, module, at, name) else {
         return;
     };
     let targets: &mut Vec<TypeParam> = match &mut gctx.get_type_mut(id).kind {
@@ -247,14 +253,16 @@ fn apply_type_param_defaults(
     }
 }
 
-/// The input declaration a side name targets. A name declared more than
-/// once (globally and in a module) cannot be targeted by bare name.
+/// The input declaration a side name targets, declared `at` the global
+/// scope or a module: the one TypeScript would merge it with there, or
+/// else the one declaration of the name in any module.
 pub(crate) fn find_decl(
     gctx: &GlobalContext,
     module: &Module,
+    at: &ModuleContext,
     name: &str,
 ) -> Result<TypeId, String> {
-    find(gctx, module, name, |kind| {
+    find(gctx, module, at, name, |kind| {
         matches!(
             kind,
             TypeKind::Class(_)
@@ -290,16 +298,18 @@ pub(crate) fn space(kind: &TypeKind) -> Space {
 pub(crate) fn find_like(
     gctx: &GlobalContext,
     module: &Module,
+    at: &ModuleContext,
     kind: &TypeKind,
 ) -> Result<TypeId, String> {
     let name = crate::parse::binding_name(kind).unwrap_or_default();
-    find(gctx, module, &name, |k| space(k) == space(kind))
+    find(gctx, module, at, &name, |k| space(k) == space(kind))
 }
 
 /// Every input declaration named `name`: one of each meaning it has.
 pub(crate) fn find_named(
     gctx: &GlobalContext,
     module: &Module,
+    at: &ModuleContext,
     name: &str,
 ) -> Result<Vec<TypeId>, String> {
     let mut found = Vec::new();
@@ -309,7 +319,7 @@ pub(crate) fn find_named(
         Space::Variable,
         Space::Namespace,
     ] {
-        let declared = declared(gctx, module, name, |k| space(k) == s);
+        let declared = declared(gctx, module, at, name, |k| space(k) == s);
         if !declared.is_empty() {
             found.push(one(name, &declared)?);
         }
@@ -323,15 +333,18 @@ pub(crate) fn find_named(
 fn find(
     gctx: &GlobalContext,
     module: &Module,
+    at: &ModuleContext,
     name: &str,
     is: impl Fn(&TypeKind) -> bool,
 ) -> Result<TypeId, String> {
-    one(name, &declared(gctx, module, name, is))
+    one(name, &declared(gctx, module, at, name, is))
 }
 
+/// The declarations `name` has `at` its module, or else in every module.
 fn declared(
     gctx: &GlobalContext,
     module: &Module,
+    at: &ModuleContext,
     name: &str,
     is: impl Fn(&TypeKind) -> bool,
 ) -> Vec<TypeId> {
@@ -339,7 +352,15 @@ fn declared(
         let kind = &gctx.get_type(*id).kind;
         is(kind) && crate::parse::binding_name(kind).as_deref() == Some(name)
     };
-    module.types.iter().copied().filter(named).collect()
+    let all: Vec<TypeId> = module.types.iter().copied().filter(named).collect();
+    let own = all.iter().copied();
+    let own: Vec<TypeId> = own
+        .filter(|id| gctx.get_type(*id).module_context == *at)
+        .collect();
+    match own.is_empty() {
+        true => all,
+        false => own,
+    }
 }
 
 fn one(name: &str, declared: &[TypeId]) -> Result<TypeId, String> {
@@ -347,7 +368,8 @@ fn one(name: &str, declared: &[TypeId]) -> Result<TypeId, String> {
         [] => Err(format!("no declaration named `{name}`")),
         [id] => Ok(*id),
         _ => Err(format!(
-            "`{name}` names {} declarations; a side file cannot target one by bare name",
+            "`{name}` names {} declarations of other modules; a side file names one in a \
+             `declare module` block of its own",
             declared.len()
         )),
     }
@@ -593,12 +615,13 @@ fn side_readonly(annotated: &[Member], key: &Key<'_>) -> bool {
 fn apply_members(
     gctx: &mut GlobalContext,
     module: &Module,
+    at: &ModuleContext,
     scopes: &ScopeArena,
     name: &str,
     annotated: &[Member],
     errors: &mut Vec<String>,
 ) {
-    let id = match find_decl(gctx, module, name) {
+    let id = match find_decl(gctx, module, at, name) {
         Ok(id) => id,
         Err(e) => {
             errors.push(e);
@@ -923,8 +946,8 @@ mod tests {
         let side = "type RequestInfoo<Cf = Incoming> = Request<Cf> | string;";
         assert_eq!(errors(input, side), ["no declaration named `RequestInfoo`"]);
         let ambiguous = "
-            type RequestInfo<Cf = unknown> = Cf | string;
             declare module \"m\" { type RequestInfo<Cf = unknown> = Cf | string; }
+            declare module \"n\" { type RequestInfo<Cf = unknown> = Cf | string; }
         ";
         let side = "type RequestInfo<Cf = Incoming> = Cf | string;";
         let errs = errors(ambiguous, side);
@@ -1055,12 +1078,46 @@ mod tests {
     #[test]
     fn ambiguous_name() {
         let input = "
-            interface Thing { readonly a: number; }
             declare module \"m\" { interface Thing { readonly a: number; } }
+            declare module \"n\" { interface Thing { readonly a: number; } }
         ";
         let side = "interface Thing { /** @tw-abi u16 */ readonly a: number; }";
         let errs = errors(input, side);
         assert_eq!(errs.len(), 1);
         assert!(errs[0].contains("names 2 declarations"), "{errs:?}");
+    }
+
+    /// workers-types declares `DurableObject` globally and in
+    /// `cloudflare:workers`: a side declaration names the one TypeScript
+    /// would merge it with.
+    #[test]
+    fn a_side_declaration_names_the_one_of_its_module() {
+        let input = "
+            interface Thing { readonly a: number; }
+            declare module \"m\" { interface Thing { readonly a: number; } }
+            declare module \"n\" { interface Other { readonly a: number; } }
+        ";
+        let side = "
+            /** @tw-feature top */
+            interface Thing { /** @tw-abi u16 */ readonly a: number; }
+            declare module \"m\" {
+                /** @tw-feature inner */
+                interface Thing { /** @tw-abi u8 */ readonly a: number; }
+            }
+            interface Other { /** @tw-abi i32 */ readonly a: number; }
+        ";
+        let out = annotated(input, side);
+        let global = out.split("module \"m\"").next().unwrap();
+        assert!(
+            global.contains("@feature(\"top\")\ninterface Thing"),
+            "{out}"
+        );
+        assert!(global.contains("get a(): u16;"), "{out}");
+        let m = out.split("module \"m\"").nth(1).unwrap();
+        let m = m.split("module \"n\"").next().unwrap();
+        assert!(m.contains("@feature(\"inner\")"), "{out}");
+        assert!(m.contains("get a(): u8;"), "{out}");
+        // A name its own module doesn't declare is the one declaration of it.
+        assert!(out.contains("get a(): i32;"), "{out}");
     }
 }

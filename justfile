@@ -41,9 +41,10 @@ test-kotlin *ARGS="":
 test-zena *ARGS="":
     RUST_BACKTRACE=1 cargo +stable test -p zena-bindgen {{ARGS}}
 
-# Re-bless all snapshots: dom/dom.tw and the IRs of the fixtures, then what each generator makes of them
+# Re-bless all snapshots: dom/dom.tw, workers/workers.tw and the IRs of the fixtures, then what each generator makes of them
 test-overwrite:
     RUST_BACKTRACE=1 BLESS=1 cargo +stable test -p ts-gen --test dom
+    RUST_BACKTRACE=1 BLESS=1 cargo +stable test -p ts-gen --test workers
     RUST_BACKTRACE=1 BLESS=1 cargo +stable test -p ts-gen --test lower
     RUST_BACKTRACE=1 BLESS=1 cargo +stable test -p ts-gen -p ts-gen-wasm-bindgen -p zena-bindgen -p rust-bridge-experiment
 
@@ -92,7 +93,7 @@ test-features:
     done
     check "$(echo $features | tr ' ' ,)"
 
-# Generate Rust from the declarations npm pins, workers-types (default and mono, with tests/fixtures/workers-types.patch applied) and from dom/dom.tw, TypeScript's lib.dom, and check that it compiles against both js-sys APIs (requires wasm32-unknown-unknown). CI runs one corpus against one API per job.
+# Generate Rust from workers/workers.tw, @cloudflare/workers-types (default and mono), and from dom/dom.tw, TypeScript's lib.dom, and check that it compiles against both js-sys APIs (requires wasm32-unknown-unknown). The workers-types it is lowered from is the one npm pins with workers/workers-types.patch applied, or the recipe fails. `workers_types_features`, which the default leaves out, gates workers-types on its features and checks it with none, with each alone and with all. CI runs one corpus against one API per job.
 test-corpus names="workers_types workers_types_mono dom" apis="stable unstable":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -108,20 +109,28 @@ test-corpus names="workers_types workers_types_mono dom" apis="stable unstable":
         TS_GEN_WASM_BINDGEN=target/release/ts-gen-wasm-bindgen target/release/ts-gen \
             --input "$1" --output "$out/$2/$2.rs" "${@:3}" 2> "$out/$2.log" || { tail -n 20 "$out/$2.log"; return 1; }
     }
-    # workers-types as the fixture carries it: upstream with the patch beside
-    # the fixture applied. A patch that no longer applies fails here.
-    workers=$out/workers-types.d.ts
-    patch --forward --fuzz=0 --silent --output=$workers \
-        $modules/@cloudflare/workers-types/index.d.ts tests/fixtures/workers-types.patch \
-        || { echo "tests/fixtures/workers-types.patch doesn't apply to the workers-types npm pins"; exit 1; }
+    # The workers-types `workers/workers.tw` is lowered from is upstream's,
+    # as npm pins it, with the patch beside it applied.
+    vendored=workers/workers-types-5.20261030.1/index.d.ts
+    patch --forward --fuzz=0 --silent --output=$out/workers-types.d.ts \
+        $modules/@cloudflare/workers-types/index.d.ts workers/workers-types.patch \
+        || { echo "workers/workers-types.patch doesn't apply to the workers-types npm pins"; exit 1; }
+    cmp -s $out/workers-types.d.ts $vendored \
+        || { echo "$vendored isn't the workers-types npm pins with workers/workers-types.patch applied"; exit 1; }
+    # The arguments that head an IR, of which `assets:*` is no glob.
+    set -f
+    heading() { sed -n '1s|^// ts-gen-wasm-bindgen||p' $1; }
     runs=
     for name in {{names}}; do
         case $name in
-            workers_types) generate $workers $name & ;;
-            workers_types_mono) generate $workers $name -- --experimental-generic-mono --fallible & ;;
+            # The IR `tests/workers.rs` holds to workers-types, under the
+            # arguments that head it.
+            workers_types) generate workers/workers.tw $name -- $(heading workers/workers.tw) & ;;
+            workers_types_mono) generate workers/workers.tw $name -- $(heading workers/workers.tw) --experimental-generic-mono --fallible & ;;
+            workers_types_features) generate workers/workers.tw $name -- $(heading workers/workers.tw) --cargo-features $out/$name/$name.toml & ;;
             # The IR `tests/dom.rs` holds to lib.dom, under the arguments that
             # head it, left out of mono: its bindings there don't compile yet.
-            dom) generate dom/dom.tw $name -- $(sed -n '1s|^// ts-gen-wasm-bindgen||p' dom/dom.tw) & ;;
+            dom) generate dom/dom.tw $name -- $(heading dom/dom.tw) & ;;
             *) echo "no corpus is named $name"; exit 1 ;;
         esac
         runs="$runs $!"
@@ -137,7 +146,20 @@ test-corpus names="workers_types workers_types_mono dom" apis="stable unstable":
             *) echo "no js-sys API is named $api"; exit 1 ;;
         esac
         for name in {{names}}; do
-            RUSTFLAGS=$flags CARGO_INCREMENTAL=0 TS_GEN_CORPUS=$PWD/$out/$name \
-                cargo +stable check -p ts-gen-integration-tests --lib --target wasm32-unknown-unknown
+            check() {
+                RUSTFLAGS="$flags $2" CARGO_INCREMENTAL=0 TS_GEN_CORPUS=$PWD/$out/$name TS_GEN_CORPUS_FEATURES=$1 \
+                    cargo +stable check -p ts-gen-integration-tests --lib --target wasm32-unknown-unknown \
+                    || { echo "$name doesn't compile with the features '$1'"; exit 1; }
+            }
+            case $name in
+                # A gate an item lacks is an error with some feature alone,
+                # and a private item no binding is left to call a warning.
+                *_features)
+                    features=$(sed -n 's/^"\{0,1\}\([^" ]*\)"\{0,1\} = .*/\1/p' $out/$name/$name.toml)
+                    check "" "-D warnings"
+                    for feature in $features; do check $feature "-D warnings"; done
+                    check "$(echo $features | tr ' ' ,)" "-D warnings" ;;
+                *) check "" "" ;;
+            esac
         done
     done
