@@ -30,9 +30,12 @@ fn an_iterator_is_typed_by_what_it_yields() {
     let headers = Headers::new().unwrap();
     headers.append("b", "2");
     headers.append("a", "1");
-    let keys = headers.keys().into_iter();
-    let keys: Vec<String> = keys.map(|key| key.unwrap().into()).collect();
-    assert_eq!(keys, ["a", "b"]);
+    let keys = headers.keys();
+    let key: JsString = keys.next().unwrap().value();
+    assert_eq!(String::from(key), "a");
+    let key: JsString = keys.next().unwrap().value();
+    assert_eq!(String::from(key), "b");
+    assert!(keys.next().unwrap().done());
     let entry: ArrayTuple<(JsString, JsString)> = headers.entries().next().unwrap().value();
     let (name, value) = entry.into_tuple();
     assert_eq!(
