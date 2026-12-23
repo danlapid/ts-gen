@@ -42,6 +42,7 @@ change for what its build leaves of five minutes.
 | `spelling-reads-back` | a type's canonical spelling parses, to a type spelled the same |
 | `runtime-echo` | a value sent through the language comes back as it went, under every profile, and leaves no allocation |
 | `names-grow` | a `.d.ts` with declarations added after it names what it declared before the same: each declaration's path, each enum arm and its index, each member's key, each constant's type and value where it's declared, and each public item of the Rust, by default and with `--experimental-generic-mono --fallible` |
+| `reach-matrix` | a generic that keys its type parameter and is named at an interface, with one more member, a case of the reach matrix: where the text without the member lowers the interface to a `type interface`, a member that has a value of the parameter cross lowers it to an `interface`, with what it extends; and with any member the text lowers to an IR that validates |
 
 ## How a case is made
 
@@ -388,6 +389,73 @@ a `.d.ts` with a `//! @added` line: the names of what is above the line
 are held to be those of the whole text. `tests/growth/open/` holds the
 ones that still rename, and a case there that stops renaming fails, to be
 moved up.
+
+## The reach matrix
+
+`gen::matrix` writes one shape in each way a library declares it: a
+generic `Store<T>` that keys `T`, named at a plain interface `Settings`,
+with one more member (LOWERING.md, "Reach").
+
+```ts
+interface Ev { type: string }
+interface Settings { depth: number; label: string }
+declare class Store<T extends Record<string, unknown>> {
+  get<K extends keyof T>(key: K): T[K];
+  getState(): T;
+}
+declare const s: Store<Settings>;
+```
+
+A case is one choice of each of five tables, and its id is their names:
+this one is `cls.rec.const.get.getState`.
+
+| table | | a choice is |
+|---|---|---|
+| holder | 18 | how `Store` is declared, and where the member is written: a class, an abstract one, one in a namespace, an interface, one in two blocks, one with the `declare var` of its constructor, an alias of an object type, a class merged with an interface, an interface or a class that a property of `Store` names, a method's result, or a property of an interface between them, two interfaces that name each other, a parent class or interface, a child, and an interface the class implements or its own interface extends |
+| bound | 8 | what `T` extends: `Record<string, unknown>`, `Record<string, any>`, `object`, an interface `Base` that `Settings` then extends, or nothing, and the first, the fourth and the last with a default of `Settings` |
+| inst | 26 | how what exists at runtime names `Store<Settings>`: a constant's type, alone, through an alias, beside `null`, in an array, a tuple, a `Map` and an intersection, in a namespace and in a `declare module`; a function's result, alone, in a `Promise` and in a union, its parameter, its callback's parameter, its `this` parameter and its type predicate; a static property; a property of an interface a constant is of; what a class or an interface extends, with a member of its own or none, and what a class implements; `Store` alone, at its default; and `Store<U>` in a generic class, interface, alias or function that is named at `Settings` |
+| base | 6 | the member that keys `T`: `get<K extends keyof T>(key: K): T[K]`, `on` with a listener of `T[K]`, `has(key: keyof T)`, and `get` beside a member that passes `T` on to a generic that only keys it, `Store<T>`, `Store<U>` of a `U extends T` or another interface |
+| member | 346 | the member, with what it has `Settings` be: `V` (282), a value of `T` crosses a declared API, so `Settings` is whole; `M` (41), `T` is only a map there; `D` (23), a type derived from `T` by a utility type or an alias, where either holds |
+
+The members are what libraries declare of such a generic (state stores,
+forms, query builders, event emitters, schemas, the handlers of
+workers-types), each position a type parameter is written in, and the
+ones the lowering reads as less than is written, in the holder, in a
+generic it names and in an inline object. The first, `ctl`, is empty: a
+case with it is the control of its context, the four other choices. A
+few cases have no text: a member of a class alone (a constructor, a
+static, a modifier) in an interface, a call signature in a class body,
+`Store` at its default under a bound without one, and a class that
+implements a class.
+
+A case says something where its control lowers `Settings` to a `type
+interface`, and is skipped where it doesn't: a `Settings` that is whole
+without the member says nothing of it. `reach-matrix` draws up to four
+cases of a seed, to the first that isn't skipped, and lowers it against
+the std lib as `ts-gen --ir` does. It fails as `a value's interface reduced` where
+the member is a `V` and `Settings`, or `Base`, is a `type interface`,
+and as `a text of the matrix lowers to no IR that validates` with any
+member. Each names its member in its second line, so `--keep-going`
+prints one failure of each member. A control is lowered once in a run.
+
+The matrix is seven million cases, three million of them under a
+control that reduces `Settings`, and a seed draws one. So
+`tests/matrix.rs` runs a covering sample, in a test `just test` leaves
+out:
+
+```sh
+cargo +stable test --profile fuzz -p ts-gen-fuzz --test matrix -- --ignored
+MATRIX_COMBOS=48 cargo +stable test --profile fuzz -p ts-gen-fuzz --test matrix -- --ignored
+```
+
+It runs every member under each holder and inst, in two of the bounds
+and bases whose control reduces `Settings`: with the `n` of them in the
+order of their tables, and `p` the index of the holder and inst among
+all of them, the ones at `p` and at `p + n / 2`, modulo `n`. That is a
+quarter of a million cases on every core. `MATRIX_COMBOS` takes more of
+them, at even steps, and at 48 the whole matrix. A failure lists the
+members that fail, by what they fail as, each with how many of its
+cases do and the id of one.
 
 ## Adding an oracle
 
