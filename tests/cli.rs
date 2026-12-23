@@ -116,6 +116,31 @@ fn a_root_is_kept_whole() {
     );
 }
 
+/// `--no-type-interfaces` has the lowering state none, and is the
+/// producer's: an IR is as it was lowered.
+#[test]
+fn no_type_interfaces_states_none() {
+    let d = scratch("no-type-interfaces");
+    std::fs::write(d.join("api.d.ts"), MAP).unwrap();
+    let mut run = bin();
+    run.current_dir(&d)
+        .args(["--ir", "-i", "api.d.ts", "--no-type-interfaces"]);
+    let text = stdout(&run.output().unwrap());
+    assert!(
+        text.contains(
+            "interface Settings {\n  @js(object = { depth = depth })\n  new(depth: f64);"
+        ) && !text.contains("type interface"),
+        "{text}"
+    );
+    let tw = d.join("api.tw");
+    std::fs::write(&tw, &text).unwrap();
+    let e = error(bin().args(["--ir", "--no-type-interfaces", "-i"]).arg(&tw));
+    assert!(
+        e.contains("--no-type-interfaces applies to .d.ts input"),
+        "{e}"
+    );
+}
+
 /// What the lowering warns of goes to stderr, beside the IR.
 #[test]
 fn ir_warnings() {

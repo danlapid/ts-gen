@@ -632,7 +632,9 @@ class Socket {
 
 A producer states it of an interface that its source names only as a
 map ([LOWERING.md](LOWERING.md#reach)), and answers for what the source
-names that the IR doesn't state: the IR is held to what it states. A
+names that the IR doesn't state: the IR is held to what it states. It
+may state none ([`--no-type-interfaces`](LOWERING.md#stating-none)): an
+`interface` is valid wherever a `type interface` is named. A
 generator declares of it what its language needs to name the map: no
 constructor, no property and no conversion.
 

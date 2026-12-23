@@ -10590,6 +10590,89 @@ fn a_map_named_a_root_stays_whole() {
     );
 }
 
+/// `--no-type-interfaces` is `--root` for every interface of the input.
+#[test]
+fn with_no_type_interfaces_the_input_states_none() {
+    let src = format!(
+        "{EVENTS}
+         interface SocketEventMap {{ open: Event; }}
+         interface Further extends SocketEventMap {{ close: CloseEvent; }}
+         declare function on<K extends keyof Further>(type: K): void;"
+    );
+    let stated = ir(&src);
+    assert!(
+        stated.contains("type interface SocketEventMap {"),
+        "{stated}"
+    );
+    assert!(
+        stated.contains("type interface Further extends"),
+        "{stated}"
+    );
+    let none = Options {
+        type_interfaces: false,
+        ..Default::default()
+    };
+    let text = ir_with(&src, &none);
+    assert!(!text.contains("type interface"), "{text}");
+    assert!(
+        decl_of(&text, "SocketEventMap").starts_with("interface SocketEventMap {\n  @js(object"),
+        "{text}"
+    );
+    let rooted = Options {
+        roots: vec!["SocketEventMap".into(), "Further".into()],
+        ..Default::default()
+    };
+    assert_eq!(text, ir_with(&src, &rooted));
+}
+
+/// A lib's `type interface` is the lib's to state, whatever the input
+/// states of its own: it stays one, so an interface of the input that
+/// extends it is no value's either.
+#[test]
+fn a_libs_type_interface_stays_with_no_type_interfaces() {
+    let lib = "ir 1;\nlib maps;\n\ninterface Event {\n  get type(): str;\n}\n\ntype interface LibMap {\n  get open(): Event;\n}\n";
+    let lib = ts_gen_abi::text::parse(lib).unwrap();
+    let lower = |src: &str| {
+        let (module, gctx) = crate::parse_source(src, None).unwrap();
+        let opts = Options {
+            with: vec![lib.clone()],
+            type_interfaces: false,
+            ..Options::default()
+        };
+        let lowered = lower_with(&module, &gctx, &opts);
+        let checks = ts_gen_abi::validate::Options {
+            libs: &opts.with,
+            ..Default::default()
+        };
+        let errors = ts_gen_abi::validate::validate_with(&lowered.ir, checks).err();
+        let errors: Vec<String> = errors.iter().flatten().map(|e| e.message.clone()).collect();
+        (ts_gen_abi::text::print(&lowered.ir), errors)
+    };
+    let (text, errors) = lower(
+        "interface Own { close: Event; }
+         declare function on<K extends keyof LibMap>(type: K): void;
+         declare function own<K extends keyof Own>(type: K): void;",
+    );
+    assert_eq!(errors, [""; 0], "{text}");
+    assert!(text.contains("\ninterface Own {\n  @js(object"), "{text}");
+    // An heir of the lib's map is one by the lib's statement, not the
+    // input's read.
+    let (text, errors) = lower("interface OwnMap extends LibMap { close: Event; }");
+    assert_eq!(errors, [""; 0], "{text}");
+    assert!(
+        text.contains("\ntype interface OwnMap extends LibMap {\n  get close(): Event;\n}"),
+        "{text}"
+    );
+    let (text, errors) = lower(
+        "interface OwnMap extends LibMap { close: Event; }
+         declare function all(): OwnMap;",
+    );
+    assert!(
+        matches!(&errors[..], [e, ..] if e.starts_with("the lib `maps` declares `LibMap` a `type interface`")),
+        "{errors:?}\n{text}"
+    );
+}
+
 #[test]
 fn an_interface_a_class_implements_is_a_values() {
     let text = ir(&format!(

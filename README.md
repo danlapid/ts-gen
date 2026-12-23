@@ -96,7 +96,7 @@ ts-gen --input worker.tw --json --profile "all-host, results = single, throws = 
 
 `.d.ts` input takes the producer options, for every output: `--lib-name`,
 `--annotate`, `--provides`, `--attr`, `--no-cancel`, `--bound`, `--with`,
-`--emit-lib`, `--root` and `--strict-nullable`. See `ts-gen --help` for
+`--emit-lib`, `--root`, `--no-type-interfaces` and `--strict-nullable`. See `ts-gen --help` for
 each. `--attr` states an
 annotation at a JS path, as an `--annotate` side file would, and `once`
 marks a callback parameter called at most once:

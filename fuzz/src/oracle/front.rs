@@ -20,7 +20,7 @@ use crate::{gaps, stage, Failure, Oracle, Source};
 
 pub const LOWER: Oracle = Oracle {
     name: "lower-total",
-    about: "a `.d.ts` lowers, strict or not, to an IR that validates and reads back, with each constant it declares and each map it names where the IR states less an `interface`, which is all that noting it changes",
+    about: "a `.d.ts` lowers, strict or not, to an IR that validates and reads back, with each constant it declares and each map it names where the IR states less an `interface`, and under `--no-type-interfaces` to one that states no `type interface`",
     check: lower_total,
     cost: 8,
 };
@@ -46,6 +46,11 @@ pub(crate) fn dump(text: &str) {
 
 /// The IR of `dts`, as `ts-gen --ir` lowers it.
 pub fn lower(dts: &str, strict: bool) -> Result<Ir, Failure> {
+    lower_stating(dts, strict, true)
+}
+
+/// [`lower`], or as `--no-type-interfaces` lowers it.
+fn lower_stating(dts: &str, strict: bool, type_interfaces: bool) -> Result<Ir, Failure> {
     let parsed = ts_gen::parse_source(dts, None);
     let (module, gctx) =
         parsed.map_err(|e| Failure::new(format!("the text doesn't parse\n{e}"), dts))?;
@@ -55,6 +60,7 @@ pub fn lower(dts: &str, strict: bool) -> Result<Ir, Failure> {
     }
     let opts = Options {
         strict_nullable: strict,
+        type_interfaces,
         ..Default::default()
     };
     Ok(lower_with(&module, &gctx, &opts).ir)
@@ -266,6 +272,31 @@ fn reduced(ir: &Ir, whole: &[String]) -> Vec<(&'static str, String)> {
     reduced.into_iter().map(|name| (what, line(name))).collect()
 }
 
+/// LOWERING.md, "Reach": under `--no-type-interfaces` the lowering
+/// states none, and the IR validates as it does with them.
+fn unstated(dts: &str, strict: bool) -> Result<(), Failure> {
+    let ir = lower_stating(dts, strict, false)?;
+    let mut stated = BTreeSet::new();
+    maps(&ir.items, "", &mut stated);
+    let mut wrong: Vec<String> = stated
+        .iter()
+        .map(|name| format!("`--no-type-interfaces` states `{name}` a `type interface`"))
+        .collect();
+    if let Err(es) = validate(&ir) {
+        wrong.push("a lowered IR doesn't validate, under `--no-type-interfaces`".into());
+        wrong.extend(es.iter().map(ToString::to_string));
+    }
+    if wrong.is_empty() {
+        return Ok(());
+    }
+    let input = format!(
+        "{dts}\n// {}, --no-type-interfaces:\n{}",
+        mode(strict),
+        text::print(&ir)
+    );
+    Err(Failure::new(wrong.join("\n"), input))
+}
+
 fn lower_total(src: &mut Source) -> Result<(), Failure> {
     let dts::Reordered {
         text: dts,
@@ -280,6 +311,7 @@ fn lower_total(src: &mut Source) -> Result<(), Failure> {
         unsound.extend(unread(&dts, &ir));
         unsound.extend(reduced(&ir, &whole));
         let Some((what, _)) = unsound.first() else {
+            unstated(&dts, strict)?;
             stage(&reversed);
             ordered(&ir, &reversed, strict)?;
             continue;

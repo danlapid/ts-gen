@@ -119,6 +119,10 @@ pub struct Options {
     /// `NS.Name`, `"spec".Name`), whatever names them (§4): none is a
     /// `type interface`.
     pub roots: Vec<String>,
+    /// State an interface the declarations name only as a map a `type
+    /// interface` (§4). Otherwise the input states none, as if each were
+    /// a root, but what extends a lib's `type interface`.
+    pub type_interfaces: bool,
 }
 
 /// A lib IR to produce: `lib <name>;` with the root declarations, at
@@ -143,6 +147,7 @@ impl Default for Options {
             strict_nullable: false,
             keyed: true,
             roots: Vec::new(),
+            type_interfaces: true,
         }
     }
 }
@@ -1972,7 +1977,11 @@ impl<'a> Lowerer<'a> {
         // below are of what is left, so a map warns of none.
         let lib_roots = self.opts.lib.iter().flat_map(|l| &l.roots);
         let roots: Vec<String> = lib_roots.chain(&self.opts.roots).cloned().collect();
-        let (maps, heirs) = self.maps(&ir, &roots);
+        let (mut maps, heirs) = self.maps(&ir, &roots);
+        if !self.opts.type_interfaces {
+            // What extends a lib's map is one by the lib's statement.
+            maps.retain(|map| heirs.contains(map));
+        }
         let lost = state_maps(&mut ir, &maps, &heirs);
         let built = std::mem::take(&mut self.requires_nothing);
         let gone = built.into_iter().filter(|b| maps.contains(&b.0));

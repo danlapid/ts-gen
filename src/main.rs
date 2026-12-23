@@ -144,6 +144,17 @@ struct Cli {
     #[arg(long = "root", num_args = 1.., value_delimiter = ',')]
     root: Vec<String>,
 
+    /// State no `type interface` (IR.md §4): every interface of the
+    /// input is one a value may be, as under `--root` for each.
+    ///
+    /// By default an interface the declarations name only as a map, the
+    /// operand of a `keyof` or the object of an index, is stated a `type
+    /// interface`, which binds no constructor, property or conversion. A
+    /// lib's are the lib's to state (`--with`) and stay, with what of the
+    /// input extends one.
+    #[arg(long = "no-type-interfaces")]
+    no_type_interfaces: bool,
+
     /// Arguments for the language generator.
     #[arg(last = true, value_name = "GENERATOR ARGS")]
     generator_args: Vec<OsString>,
@@ -162,6 +173,7 @@ impl Cli {
             ("--bound", !self.bound.is_empty()),
             ("--emit-lib", self.emit_lib.is_some()),
             ("--root", !self.root.is_empty()),
+            ("--no-type-interfaces", self.no_type_interfaces),
         ]
         .into_iter()
         .find_map(|(flag, given)| given.then_some(flag))
@@ -460,6 +472,7 @@ fn lower(cli: &Cli, inputs: &[PathBuf], libs: &[Ir]) -> Result<Input> {
         once: ts_gen::parse::attr::once_paths(&attrs),
         cancel: !cli.no_cancel,
         strict_nullable: cli.strict_nullable,
+        type_interfaces: !cli.no_type_interfaces,
         with: libs.to_vec(),
         ..Default::default()
     };

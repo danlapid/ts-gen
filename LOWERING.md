@@ -4039,6 +4039,33 @@ of what it no longer states, a constructor that requires nothing or a
 property whose union is read as one arm: the read is warned of where an
 index reads it.
 
+### Keeping an interface whole
+
+Stating a `type interface` is a bet: an interface the declarations only
+ever key or index is a map nobody constructs. The source is read for
+what it names, so a value that crosses where it names no type is one no
+walk enumerates: through `any`, `unknown` or `object`, through a bound
+that names no interface (`<T>(value: T)`, `<T extends object>(value:
+T)`), through a `typeof` query, which names a value and no type, or out
+of JS the declarations don't describe. An interface that is keyed or
+indexed somewhere and whose values cross only so is reduced wrongly:
+
+```ts
+interface Settings { depth: number; label: string }
+declare function get<K extends keyof Settings>(key: K): Settings[K];
+declare function all(): any; // a `Settings`
+```
+
+`Settings` is a `type interface` here, and a `Settings` read out of
+`all()` has no getter to read `depth` with. An interface nothing indexes
+or keys isn't affected: it is whole.
+
+The bet is declined for one declaration or for all of them:
+
+* [`--root Name`](#naming-a-root) keeps `Name` whole;
+* [`--no-type-interfaces`](#stating-none) keeps every interface of the
+  input whole.
+
 ### Naming a root
 
 A declaration named as a root is whole, whatever reads it:
@@ -4053,23 +4080,31 @@ A declaration named as a root is whole, whatever reads it:
 ts-gen --input socket.d.ts --root SocketEventMap
 ```
 
-keeps `SocketEventMap` the dictionary it was.
+keeps `SocketEventMap` the dictionary it was, and `--root Settings`
+gives the `Settings` above its getters back.
 
-The source is read for what it names, so a value that crosses where it
-names no type is one the producer can't see: through `any`, `unknown` or
-`object`, through a `typeof` query, which names a value and no type, or
-out of JS the declarations don't describe. An interface that is indexed
-somewhere and whose values cross only so is reduced wrongly:
+### Stating none
 
-```ts
-interface Settings { depth: number; label: string }
-declare function get<K extends keyof Settings>(key: K): Settings[K];
-declare function all(): any; // a `Settings`
+`ts-gen --no-type-interfaces` states no `type interface` of the input:
+every interface is whole, as `--root` keeps one, and the IR is what the
+declarations lower to with no reference read as a map's.
+
+```sh
+ts-gen --input socket.d.ts --no-type-interfaces
 ```
 
-`Settings` is a `type interface` here, and a `Settings` read out of
-`all()` has no getter to read `depth` with. `--root Settings` is the way
-out. An interface nothing indexes or keys isn't affected: it is whole.
+* No map is stated, so none is warned of for what it loses, and what
+  an interface states whole is warned of as it was: a constructor that
+  requires nothing, a property whose union is read as one arm.
+* The flag is the lowering's of its input. A lib's `type interface` is
+  the lib's statement ([`--with`](IR.md#lib-irs)) and stays one wherever
+  the input writes it: the lib takes the flag where it is lowered.
+* An interface of the input that extends a lib's `type interface` is one
+  still, and so is what extends it in turn. That follows from the lib's
+  statement and not from what the input is read as: the lib binds
+  nothing of its map for the heir to be whole over.
+* A fixture takes it in its `//! @ts-gen` header, as any flag of
+  `ts-gen`.
 
 ## Synthesized names
 
