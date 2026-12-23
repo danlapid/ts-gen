@@ -1088,6 +1088,10 @@ impl<'a> Parser<'a> {
                 self.bump();
                 Ok(JsEntry::Setter)
             }
+            "optional" if bare => {
+                self.bump();
+                Ok(JsEntry::Optional)
+            }
             "instance" if keyed => {
                 self.bump();
                 self.bump();

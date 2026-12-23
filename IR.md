@@ -537,6 +537,10 @@ its `module` block or rooted.
     the class has a member of that property, which it declares or a
     class it extends does. A class that has none is a validation error.
     A static and a constructor are the interface's alone.
+  * An **optional** property is none the class must have: a method
+    under `@js(optional)` ([§6](#6-members-and-keys)), or a getter that
+    reads `T?`, as a property that isn't there reads. It is optional
+    where any declaration of it is, an overload or a parent's.
   * The class's member is its own, of any form and types: an interface
     states that the property is there. So `implements` adds no member
     to a class, and a generator binds what the class declares.
@@ -958,6 +962,14 @@ interface Event {
   beside `get classList(): DOMTokenList`), or without the `null` the
   getter reads; their names take the usual conflict numbering. A
   language may bind them as methods or as the property.
+* `@js(optional) stop(): f64;`: an instance method an object needn't
+  have, TypeScript's `stop?(): number`. It is a method as any other, and
+  its call throws where the object has none; it says only that a class
+  implementing its interface may be without it (§4). It's an import's
+  method, of a class or an interface: a static, a constructor, an
+  accessor, element access, an export and a top-level function are
+  validation errors. A property needs no entry, as its type says the
+  same: `get label(): str?`.
 * `new name(...)` exists for constructors whose keys would otherwise collide
   (hidden constants, §7), and for the constructors of a discriminated
   union's branches ([§7](#object-constructors)).
@@ -4664,6 +4676,7 @@ name        = ident | string
 jsentry     = string | number | "true" | "false"        // enum arm literal
             | "instance" "=" instance
             | "name" "=" string | "object" ("=" expr)? | "index" | "delete"
+            | "getter" | "setter" | "optional"
             | "symbol" "=" ident | "this" "=" ident
             | "new" "=" name ("." name)*
             | "args" "=" "(" tmpl? ")" | "super" "=" "(" tmpl? ")"

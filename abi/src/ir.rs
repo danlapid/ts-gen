@@ -797,6 +797,9 @@ pub enum JsEntry {
     /// `setter`: a method of one parameter that writes the JS property of
     /// its name.
     Setter,
+    /// `optional`: an instance method an object needn't have (§4), as a
+    /// property read as `T?` needn't be there.
+    Optional,
     /// `symbol = iterator`: a well-known symbol.
     Symbol(String),
     /// `this = p`.

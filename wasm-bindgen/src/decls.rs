@@ -779,7 +779,8 @@ impl<'a> Gen<'a> {
             .iter()
             .flat_map(|set| {
                 let key = Key::member(set[0]);
-                let private = iterator.take_if(|_| crate::sequences::is_iterator(set[0]));
+                let iterates = set.iter().any(|m| crate::sequences::is_iterator(m));
+                let private = iterator.take_if(|_| iterates);
                 let members =
                     self.members(set, &owner, Some(c), at, &scope, key.as_ref(), &mut setters);
                 private.into_iter().chain(members)

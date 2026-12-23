@@ -1591,6 +1591,16 @@ impl<'a> Validator<'a> {
                     }
                     "setter"
                 }
+                JsEntry::Optional => {
+                    let method = matches!(m.kind, MemberKind::Method(_)) && !m.is_static;
+                    if !method || owner.is_none_or(|c| c.export) || incoming {
+                        self.err(
+                            span,
+                            format!("`@js(optional)` applies to an imported instance method, not `{label}`"),
+                        );
+                    }
+                    "optional"
+                }
                 JsEntry::Symbol(s) => {
                     if matches!(m.kind, MemberKind::New(_)) {
                         self.err(
@@ -1679,7 +1689,7 @@ impl<'a> Validator<'a> {
             .into_iter()
             .find(|k| kinds.contains_key(k));
         if let Some(k) = element {
-            for other in ["name", "symbol", "args", "cancel"] {
+            for other in ["name", "symbol", "args", "cancel", "optional"] {
                 if kinds.contains_key(other) {
                     self.err(
                         span,

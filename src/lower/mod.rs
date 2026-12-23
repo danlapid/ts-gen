@@ -884,6 +884,10 @@ pub(crate) struct Lowerer<'a> {
     literals: HashMap<(Option<String>, Vec<String>), Vec<String>>,
     /// The `--bound` keys a type parameter took.
     bounds_used: HashSet<String>,
+    /// The type parameters in scope where a copy is written that aren't
+    /// where it is read (IR.md §4): a declaration of such a name is
+    /// named from the root, past the parameter.
+    hides: Vec<String>,
     pending_assoc: HashMap<TypeId, Vec<assoc::Pending>>,
     /// Each associated type's name, by its declaration and TS spelling.
     assoc_names: HashMap<(TypeId, String), String>,
@@ -991,6 +995,7 @@ impl<'a> Lowerer<'a> {
             pulled: indexmap::IndexSet::new(),
             literals: HashMap::new(),
             bounds_used: HashSet::new(),
+            hides: Vec::new(),
             pending_assoc: HashMap::new(),
             assoc_names: HashMap::new(),
             assocs: HashMap::new(),

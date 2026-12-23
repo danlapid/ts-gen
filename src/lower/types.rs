@@ -2640,8 +2640,15 @@ impl Lowerer<'_> {
     fn global_path(&self, segs: Vec<String>, from: &Place) -> abi::Path {
         match self.resolves(&segs, from) {
             Some(key) if key != (None, segs.clone()) => abi::Path::rooted(segs),
+            _ if self.hidden(&segs) => abi::Path::rooted(segs),
             _ => abi::Path::new(segs),
         }
+    }
+
+    /// Whether a type parameter in scope where a copy is written is what
+    /// the path `segs` names there.
+    fn hidden(&self, segs: &[String]) -> bool {
+        matches!(segs, [name] if self.hides.contains(name))
     }
 
     /// The shortest path to `name` at `place` that resolves to it from
@@ -2794,6 +2801,9 @@ impl Lowerer<'_> {
     }
 
     fn resolves(&self, segs: &[String], from: &Place) -> Option<(Option<String>, Vec<String>)> {
+        if self.hidden(segs) {
+            return None;
+        }
         let scopes: Vec<Option<String>> = match &from.module {
             Some(m) => vec![Some(m.clone()), None],
             None => vec![None],

@@ -2593,6 +2593,10 @@ Setters and constructors don't get a `try_` companion: a setter catches
 [as a getter does](#throws-x-on-getters), and a constructor unless
 annotated `@throws {never}`.
 
+A method an object needn't have (`@js(optional) stop(): f64 throws;`,
+TypeScript's `stop?()`) binds as any other: its call throws where the
+object has none, which `try_stop()` catches.
+
 ### `--fallible` — single `Result` form
 
 TypeScript carries no throw information, so the pair above is emitted for
@@ -3003,7 +3007,9 @@ for (name, value) in &headers {
 The item is what the iterator yields: a tuple `[K, V]` as the Rust tuple
 `(K, V)`, any other as itself (`SqlStorageCursor<T>` yields `T`). A
 throwing `[Symbol.iterator]()` or `next()` rethrows, as `for…of` does;
-`try_iterator()` and `Iterator::next()` catch it.
+`try_iterator()` and `Iterator::next()` catch it. Beside a method of the
+JS name `iterator`, which is the type's `iterator()`, the symbol's is
+`iterator_2()`, and the reference iterates a private import of it.
 
 On a generic type the impl bounds each item type that names a parameter
 by `JsGeneric + FromWasmAbi`, which is what js-sys needs to read it out

@@ -813,7 +813,9 @@ class Button extends Widget implements Clickable, Labelled<Str> {
     extends Body` over `interface Body`, and a constructor `var` whose
     instance is one ([below](#var-x--new-t--patterns)).
   * A second class is left out, with a warning: a class has one
-    prototype chain. `interface FontFaceSet extends EventTarget,
+    prototype chain. The class it extends named again, by an interface
+    merged into a class declaration (`declare class A extends Base {}`
+    beside `interface A extends Base, Mix {}`), is that one class. `interface FontFaceSet extends EventTarget,
     Set<FontFace>` is `class FontFaceSet extends EventTarget`. A class
     that an interface of a class with its own class extends is no
     parent of it: its members are copied as the interface's are, so
@@ -846,7 +848,19 @@ class Button extends Widget implements Clickable, Labelled<Str> {
     own type parameter keeps apart from a name those arguments are
     written with: `map<U>(f: (value: T) => U): U` of `Mapper<T>` is
     `map<U2>(f: fn(U) -> U2): U2` on `class Box<U> implements
-    Mapper<U>`.
+    Mapper<U>`. Its bound and its default are at the arguments too:
+    `pick<U extends T>(u: U): U` is `pick<U: Item>(u: U): U` on a class
+    over `Mapper<Item>`, and `or<V = T>(): V` is `or<V = Item>(): V`.
+    An argument that bounds no type parameter, a string or an array,
+    leaves the copy's unbounded, with a warning that names the class.
+  * **A declaration a copy names is the one its interface names.** A
+    type parameter of the class is in scope where the copy is written
+    and not where it is read, so a declaration of its name is named
+    from the root, past it: `item(): Item` of `HasItem` is `item():
+    .Item` on `class Queue<Item> implements HasItem`, where `Item`
+    alone is the parameter. So for the name a copy's own parameter is
+    renamed to (`.U2` beside `map<U2>`), and for a class made up for a
+    name the input doesn't declare.
   * **What the class it extends has is not copied again.** The members
     of an interface that class implements, or extends through an
     interface, are the class's by its prototype chain: with `Button`
@@ -871,14 +885,17 @@ class Button extends Widget implements Clickable, Labelled<Str> {
     one of a deprecated interface is not, as the interface's own
     members aren't.
 * **A class implements an interface whose every member it has a
-  declaration of**, which is what the IR's validator holds it to. An
-  interface with a member it lacks is left out, with a warning naming
-  the member, and the copies it could be given stay:
+  declaration of**, but an [optional](#optional-methods) one, which is
+  what the IR's validator holds it to. An interface with a member it
+  lacks is left out, with a warning naming the member, and the copies
+  it could be given stay:
   * a `with` lib's interface, whose members are in the lib's IR and
     aren't copied, unless the class declares them itself. `interface
     Bag extends Iterable<string> { [Symbol.iterator](): … }` implements
-    `Iterable<Str>`, and one without the method doesn't. So for an
-    interface of the input that extends a lib's;
+    `Iterable<Str>`, and one without the method doesn't. An iterator
+    that declares `next()` implements `Iterator<T>`, whose `return` and
+    `throw` are optional. So for an interface of the input that extends
+    a lib's;
   * an interface with a member that has no value at the arguments it
     is implemented at, as `readonly last: T` of `Signal<T>` at
     `Signal<void>`.
@@ -1116,7 +1133,12 @@ interface Handlers {
 ```
 
 An inline object type reads the same way (`{ write?(chunk: string): void }`
-is a dictionary). The methods stay methods to call:
+is a dictionary). The methods stay methods to call, each under
+`@js(optional)` ([IR.md §6](IR.md#6-members-and-keys)), which a class
+that implements the interface needn't declare
+([A class's parents](#a-classs-parents)): `alarm?(): void` is
+`@js(optional) alarm() throws;`. An export states none, as the language
+provides what it declares:
 
 * beside a required method, a construct signature, or under a parent
   with either: the interface is an object to call through, whose method

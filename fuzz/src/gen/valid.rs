@@ -1706,13 +1706,28 @@ impl Valid<'_, '_> {
             }
             _ => p.clone(),
         };
-        // Overloads are one property.
+        // Overloads are one property. An optional one is left to the
+        // class every other time, which takes nothing from the source.
         let had = has.clone();
+        let optional = |s: &String| {
+            let declares = |m: &&Member| slot(m).as_ref() == Some(s);
+            class
+                .members
+                .iter()
+                .filter(declares)
+                .any(|m: &Member| keyed::is_optional(m))
+        };
+        let mut left = Vec::new();
         for m in &class.members {
-            if let Some(slot) = slot(m).filter(|s| !had.contains(s)) {
-                has.push(slot);
-                out.push(conformed(m, &args, &path));
+            let Some(slot) = slot(m).filter(|s| !had.contains(s)) else {
+                continue;
+            };
+            if left.contains(&slot) || (p + has.len()).is_multiple_of(2) && optional(&slot) {
+                left.push(slot);
+                continue;
             }
+            has.push(slot);
+            out.push(conformed(m, &args, &path));
         }
         for (parent, r) in parents.iter().zip(&class.extends) {
             let erased = |t: &Type| match self.stands(t, &own) {
@@ -1814,6 +1829,12 @@ impl Valid<'_, '_> {
             if role == Role::Import && other.is_none() {
                 other = self.element(&mut m);
             }
+            // An import's method is one its object needn't have, at
+            // times (§6), by the names given so far.
+            let method = matches!(m.kind, MemberKind::Method(_)) && !m.is_static;
+            if role == Role::Import && method && m.indexing().is_none() && self.next % 7 == 3 {
+                m.meta.attrs.js.push(JsEntry::Optional);
+            }
             if let (MemberKind::Get(name), false) = (&m.kind, m.is_static) {
                 self.world.getters.push((c, name.clone()));
             }
@@ -1840,9 +1861,14 @@ impl Valid<'_, '_> {
             let args: Vec<Type> = r.args.iter().map(erased).collect();
             let (mut visited, mut had, mut declared) = (seen.clone(), has.clone(), Vec::new());
             self.conform(p, &args, &scope, (&mut visited, &mut had), &mut declared);
-            // An exported class's members are exports.
+            // An exported class's members are exports, which the
+            // language provides each of.
             if export && !declared.iter().all(incoming) {
                 continue;
+            }
+            if export {
+                let optional = |e: &JsEntry| *e != JsEntry::Optional;
+                (declared.iter_mut()).for_each(|m| m.meta.attrs.js.retain(optional));
             }
             (seen, has) = (visited, had);
             members.extend(declared);

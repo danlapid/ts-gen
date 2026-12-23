@@ -10080,3 +10080,132 @@ fn a_class_no_export_reaches_has_no_constant_for_its_instances_to_declare() {
     );
     assert_no_line(&text, "    static const LEVEL: f64 = 3;\n    hide");
 }
+
+#[test]
+fn a_copys_own_type_parameter_is_bounded_at_its_interfaces_arguments() {
+    let (text, _) = std_ir(
+        "interface Mapper<T> {
+           pick<U extends T>(u: U): U;
+           or<V = T>(v?: V): V;
+           then<A = T, B = never>(ok?: (value: T) => A, fail?: (reason: any) => B): Mapper<A | B>;
+         }
+         interface Item { n: number }
+         interface Fixed extends Mapper<Item> {}
+         declare var Fixed: { prototype: Fixed; new (): Fixed };
+         interface Listed<T> extends Mapper<Array<T>> {}
+         declare var Listed: { prototype: Listed<any>; new <T>(): Listed<T> };
+         interface Text extends Mapper<string> {}
+         declare var Text: { prototype: Text; new (): Text };",
+    );
+    let fixed = class_of(&text, "Fixed");
+    assert!(fixed.contains("pick<U: Item>(u: U): U throws;"), "{text}");
+    assert!(fixed.contains("or<V = Item>(v: V): V throws;"), "{text}");
+    assert!(fixed.contains("then<A = Item, B = unit>("), "{text}");
+    // An array bounds no type parameter, and is a default.
+    let listed = class_of(&text, "Listed");
+    assert!(listed.contains("pick<U>(u: U): U throws;"), "{text}");
+    assert!(listed.contains("or<V = Arr<T>>(v: V): V throws;"), "{text}");
+    let text = class_of(&text, "Text");
+    assert!(text.contains("pick<U>(u: U): U throws;"), "{text}");
+    assert!(text.contains("or<V = Str>(v: V): V throws;"), "{text}");
+}
+
+#[test]
+fn a_copy_names_a_declaration_past_a_type_parameter_of_its_name() {
+    let (text, _) = std_ir(
+        "interface Item { n: number }
+         interface HasItem { item(): Item; put(i: Item): void; each<U2>(f: (i: Item) => U2): U2 }
+         interface Queue<Item> extends HasItem { value: Item }
+         declare var Queue: { prototype: Queue<any>; new <Item>(): Queue<Item> };
+         interface U2 { u: number }
+         interface Renamed<T> { map<U>(f: (value: T) => U): U2 }
+         interface Box<U> extends Renamed<U> {}
+         declare var Box: { prototype: Box<any>; new <U>(): Box<U> };
+         declare namespace shop {
+           interface Item { price: number }
+           interface Stocked { stock(): Item }
+           interface Shelf<Item> extends Stocked { top: Item }
+           var Shelf: { prototype: Shelf<any>; new <Item>(): Shelf<Item> };
+         }",
+    );
+    let queue = class_of(&text, "Queue");
+    assert!(queue.contains("get value(): Item;"), "{text}");
+    assert!(queue.contains("item(): .Item throws;"), "{text}");
+    assert!(queue.contains("put(i: .Item) throws;"), "{text}");
+    assert!(
+        queue.contains("each<U2>(f: fn(.Item) -> U2): U2 throws;"),
+        "{text}"
+    );
+    // The copy's own `U` is `U2`, which the interface `U2` isn't.
+    let boxed = class_of(&text, "Box");
+    assert!(
+        boxed.contains("map<U2>(f: fn(U) -> U2): .U2 throws;"),
+        "{text}"
+    );
+    let shelf = class_of(&text, "Shelf");
+    assert!(shelf.contains("stock(): shop.Item throws;"), "{text}");
+}
+
+#[test]
+fn a_copy_names_a_made_up_class_past_a_type_parameter_of_its_name() {
+    let (text, _) = std_ir(
+        "interface Inner<T> { inner(f: <U>(x: U, t: T) => U): void }
+         interface Box<U, V> extends Inner<V> { u: U }
+         declare var Box: { prototype: Box<any, any>; new <U, V>(): Box<U, V> };",
+    );
+    assert!(
+        class_of(&text, "Box").contains("inner(f: fn(.U, V) -> .U) throws;"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_class_implements_a_libs_interface_without_its_optional_members() {
+    let (text, warnings) = std_ir(
+        "interface Walker extends IterableIterator<string> {
+           next(): IteratorResult<string>;
+           [Symbol.iterator](): Walker;
+         }
+         declare var Walker: { prototype: Walker; new (): Walker };
+         interface Maybe { must(): void; may?(): void; label?: string }
+         interface Bare {}
+         interface Has extends Maybe { must(): void }
+         declare var Has: { prototype: Has; new (): Has };",
+    );
+    assert!(
+        text.contains("class Walker implements IterableIterator<Str> {"),
+        "{text}"
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("left out")),
+        "{warnings:?}"
+    );
+    assert!(
+        text.contains("interface Maybe {\n  must() throws;\n  @js(optional)\n  may() throws;"),
+        "{text}"
+    );
+    // A copy is as optional as its member.
+    assert!(
+        class_of(&text, "Has").contains("  @js(optional)\n  may() throws;"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_class_states_the_class_it_extends_once() {
+    let (module, gctx) = crate::parse_source(
+        "declare class Base {}
+         interface Mix { mixed(): void }
+         declare class A extends Base {}
+         interface A extends Base, Mix {}",
+        None,
+    )
+    .unwrap();
+    let lowered = lower(&module, &gctx);
+    let text = printed(&lowered);
+    assert_eq!(
+        class_of(&text, "A"),
+        "class A extends Base implements Mix {\n  mixed() throws;\n}"
+    );
+    assert_eq!(lowered.diagnostics, [""; 0]);
+}

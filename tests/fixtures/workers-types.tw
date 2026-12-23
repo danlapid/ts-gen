@@ -1263,10 +1263,15 @@ interface Cloudflare {
 
 interface DurableObject {
   fetch(request: Request<Any, CfProperties>): DurableObjectFetchResult throws;
+  @js(optional)
   alarm(): future<unit>? throws;
+  @js(optional)
   alarm(alarmInfo: AlarmInvocationInfo): future<unit>? throws;
+  @js(optional)
   webSocketMessage(ws: WebSocket, message: DurableObjectMessage): future<unit>? throws;
+  @js(optional)
   webSocketClose(ws: WebSocket, code: f64, reason: str, wasClean: bool): future<unit>? throws;
+  @js(optional)
   webSocketError(ws: WebSocket, error: Any): future<unit>? throws;
 }
 
@@ -17000,13 +17005,21 @@ module "cloudflare:workers" {
     set ctx(value: ExecutionContext<Props>);
     get env(): Env;
     set env(value: Env);
+    @js(optional)
     email(message: ForwardableEmailMessage): future<unit>? throws;
+    @js(optional)
     fetch(request: Request<Any, CfProperties>): WorkerEntrypointFetchResult throws;
+    @js(optional)
     queue(batch: MessageBatch<Any>): future<unit>? throws;
+    @js(optional)
     scheduled(controller: ScheduledController): future<unit>? throws;
+    @js(optional)
     tail(events: arr<TraceItem>): future<unit>? throws;
+    @js(optional)
     tailStream(event: TailStream.TailEvent<TailStream.Onset>): WorkerEntrypointTailStreamResult throws;
+    @js(optional)
     test(controller: TestController): future<unit>? throws;
+    @js(optional)
     trace(traces: arr<TraceItem>): future<unit>? throws;
   }
 
@@ -17015,11 +17028,17 @@ module "cloudflare:workers" {
     set ctx(value: DurableObjectState<Props>);
     get env(): Env;
     set env(value: Env);
+    @js(optional)
     alarm(): future<unit>? throws;
+    @js(optional)
     alarm(alarmInfo: AlarmInvocationInfo): future<unit>? throws;
+    @js(optional)
     fetch(request: Request<Any, CfProperties>): DurableObjectFetchResult throws;
+    @js(optional)
     webSocketMessage(ws: WebSocket, message: DurableObjectMessage): future<unit>? throws;
+    @js(optional)
     webSocketClose(ws: WebSocket, code: f64, reason: str, wasClean: bool): future<unit>? throws;
+    @js(optional)
     webSocketError(ws: WebSocket, error: Any): future<unit>? throws;
   }
 

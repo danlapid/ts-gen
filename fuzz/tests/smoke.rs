@@ -99,6 +99,7 @@ const CONSTRUCTS: &[&str] = &[
     "Name",
     "Object",
     "Delete",
+    "Optional",
     "Symbol",
     "This",
     "Args",

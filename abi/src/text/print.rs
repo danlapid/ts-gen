@@ -681,6 +681,7 @@ fn js_entry(e: &JsEntry) -> String {
         JsEntry::Delete => "delete".into(),
         JsEntry::Getter => "getter".into(),
         JsEntry::Setter => "setter".into(),
+        JsEntry::Optional => "optional".into(),
         JsEntry::Symbol(s) => format!("symbol = {s}"),
         JsEntry::This(p) => format!("this = {p}"),
         JsEntry::Args(t) => format!("args = {}", template(t)),
