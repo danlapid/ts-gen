@@ -290,8 +290,9 @@ pub(crate) struct Gen<'a> {
     pub(crate) site: RefCell<Option<String>>,
     /// Whether an item of the output is `#[deprecated]`.
     pub(crate) deprecates: std::cell::Cell<bool>,
-    /// The `type interface`s declared, each by its Rust name.
-    pub(crate) maps: RefCell<Vec<String>>,
+    /// The `type interface`s declared, each by the module the output
+    /// declares it in and its name there.
+    pub(crate) maps: RefCell<Vec<(Vec<String>, String)>>,
     diagnostics: RefCell<Diagnostics>,
 }
 
@@ -511,6 +512,17 @@ pub fn generate(
     for name in missing {
         gen.warn(format!(
             "`--export {name}`: no module or declaration named `{name}` in the IR"
+        ));
+    }
+    // A lib's is declared, for the IRs that name it.
+    let maps = match gen.lib {
+        true => Vec::new(),
+        false => gen.map_roots(&reached, &libs, &roots),
+    };
+    for name in maps.into_iter().filter_map(named) {
+        gen.warn(format!(
+            "`--export {name}`: `{name}` is a `type interface` in the IR, which declares nothing \
+             by itself in Rust; `ts-gen --root {name}` keeps it a dictionary"
         ));
     }
     let mut root = decls::Mod::default();

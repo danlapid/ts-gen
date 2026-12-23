@@ -61,7 +61,9 @@ The generator is run as `ts-gen-<L> --input <ir.tw> --with <lib.tw>...
   blocks is the input's own.
 * An `--export` value after `--` that names an input file is replaced by the
   globals that file declares, each as a rooted path (`--export .Request
-  .fetch`). The IR is one root and has no record of the files.
+  .fetch`). The IR is one root and has no record of the files. A value
+  that is a file and no input is an error: a declaration of a file's name
+  is written as a rooted path (`--export .Settings`).
 
 It finds `ts-gen-<L>` in this order:
 

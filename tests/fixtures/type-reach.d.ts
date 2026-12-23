@@ -170,3 +170,61 @@ declare namespace Feeds {
   }
   function onFeed<K extends keyof FeedMap>(type: K, listener: (event: FeedMap[K]) => void): void;
 }
+
+// A type the IR reads as none of its own names a value all the same: a
+// predicate, a conditional type and a `this` parameter.
+interface GuardedMap {
+  open: Event;
+}
+
+declare function onGuarded<K extends keyof GuardedMap>(type: K): void;
+declare function isGuarded(value: unknown): value is GuardedMap;
+
+interface ChosenMap {
+  open: Event;
+}
+
+declare function onChosen<K extends keyof ChosenMap>(type: K): void;
+declare function chosen(): ChosenMap extends object ? ChosenMap : never;
+
+// A generic that passes its parameter on to itself names it as its
+// members do, and one that maps over it names a value.
+interface ChainMap {
+  open: Event;
+}
+
+declare class Chain<M extends Record<string, Event>> {
+  on<K extends keyof M>(type: K, listener: (event: M[K]) => void): Chain<M>;
+}
+
+declare const chain: Chain<ChainMap>;
+
+interface StoredMap {
+  open: Event;
+}
+
+declare class Store<T extends Record<string, Event>> {
+  has<K extends keyof T>(key: K): boolean;
+  all(): { [P in keyof T]: T[P] };
+}
+
+declare const store: Store<StoredMap>;
+
+// A map that had methods is warned of, and one a class `implements` is
+// a value.
+interface ApiMap {
+  open: Event;
+  close(): void;
+}
+
+declare function onApi<K extends keyof ApiMap>(type: K): void;
+
+interface PlugMap {
+  open: Event;
+}
+
+declare class Plug implements PlugMap {
+  open: Event;
+}
+
+declare function onPlug<K extends keyof PlugMap>(type: K): void;

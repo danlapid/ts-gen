@@ -881,7 +881,7 @@ impl<'a> Validator<'a> {
                 Some(lib) => format!(
                     "the lib `{lib}` declares `{name}` a `type interface`, which no value is, \
                      and {by} names it where a value crosses: the lib keeps it whole as one \
-                     of its roots"
+                     of its roots (`ts-gen --root {name}`)"
                 ),
             };
             // A lib's is declared in the lib's text, at no place of this one.

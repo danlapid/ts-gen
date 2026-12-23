@@ -349,11 +349,21 @@ impl Input {
                 };
                 let globals = globals
                     .get_or_insert_with(|| input::file_globals(module, gctx, &self.ir, libs));
+                let mut input = false;
                 for file in input::resolve_input_files(&[value.into()])? {
                     let file = file.canonicalize().unwrap_or(file);
                     let globals = globals.iter().filter(|(path, _)| *path == file);
-                    let paths = globals.flat_map(|(_, paths)| paths);
+                    let paths = globals.flat_map(|(_, paths)| {
+                        input = true;
+                        paths
+                    });
                     values.extend(paths.map(|p| ts_gen_abi::text::print_path(p).into()));
+                }
+                // A declaration that has the name of a file of the working
+                // directory would be exported as nothing.
+                if !input {
+                    let file = value.to_string_lossy();
+                    bail!("--export: `{file}` is a file that is no input: a declaration of that name is `.{file}`");
                 }
             }
             if !values.is_empty() {

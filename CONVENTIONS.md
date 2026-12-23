@@ -1676,14 +1676,25 @@ returns.
 * It has no getter, no setter, no factory, no builder and no `extends`:
   no import is made for it. A map that extends a map has a marker per
   key, its parents' with its own, and derefs to none.
-* It is an imported type because a type argument is one: `MapKey<M>`'s
-  `M` and `EventTarget<M>`'s are bounded by `JsGeneric`, which needs the
-  type's wasm ABI. `is_type_of` holds for no value, so `dyn_into` and
+* It is an imported type because a map is a type argument of one
+  (`EventTarget<SocketEventMap>`): the parameter of a generic imported
+  type is bounded by `JsGeneric`
+  (`pub type EventTarget<EventMap: JsGeneric>`, a bound only
+  `--experimental-generic-mono` omits), which needs of the map what the
+  macro implements for an imported type and a type declared in Rust
+  lacks: `JsCast`, `ErasableGeneric` and the upcasts. `MapKey<M>`
+  bounds its `M` by nothing, so the twins alone would take any type.
+  `is_type_of` holds for no value, so `dyn_into` and
   `dyn_ref` to it never succeed and no `instanceof` is imported; only
   `unchecked_into`, which checks nothing of any type, makes one.
 * It is declared only where the output names it: as the map of a twin,
   with its marker module, or as a type argument
-  (`EventTarget<SocketEventMap>`). **A map nothing of the output names
+  (`EventTarget<SocketEventMap>`). A name is read as `rustc` reads it,
+  by the module it is written in and the path it is written with
+  (`Keys`, `super::Keys`, `events::Keys`), so a map isn't declared for
+  a type of its name in another module. A path from outside the output,
+  as an `--external` can state one (`crate::events::Keys`), names every
+  map of its name. **A map nothing of the output names
   emits nothing at all**, no type and no marker module:
   * one whose only index is a keyed return, which has no twin
     ([Keyed members](#keyed-members)):
@@ -1704,6 +1715,9 @@ returns.
   user names a root (`ts-gen --root Name`, or `-- --export Name`), which
   is the way to keep a dictionary whose values cross only where the
   declarations name no type.
+* The generator itself, given an IR, warns of an `--export` that names
+  a `type interface` of it, which declares nothing by itself: the root
+  is `ts-gen`'s to keep whole (`--root Name`).
 
 ## Dictionary builders
 
@@ -3422,8 +3436,8 @@ socket.add_event_listener("message", &on_event); // fn(Event), as before
   string is a key: the plain name is its only reading.
 * A map only keys and indexes name is a [type
   interface](#type-interfaces): the type `MapKey<M>` is over and its
-  marker module, and no dictionary. One that no twin is over isn't
-  declared.
+  marker module, and no dictionary. One that nothing of the output
+  names, as the map of a twin or as a type argument, isn't declared.
 * A member keeps the plain name alone where the twin couldn't state it:
   a keyed return, a chained or literal index
   (`AiModelList[Name]["inputs"]`), an argument whose index states an
@@ -4766,9 +4780,12 @@ what actually gets emitted as public Rust code. Three forms:
   that file declares. This form is `ts-gen`'s: the IR is one root with
   no record of its files, so the generator is given each of those
   globals as a declaration (`--export .Request .fetch`, see [Root
-  selection](#root-selection)). A file with no global of its own adds
-  nothing, and it is an error when that leaves no `--export` at all.
-  So is a file when the input is itself an IR.
+  selection](#root-selection)). A [`type interface`](#type-interfaces)
+  is none of them: it is declared where a global that is one names it.
+  A file with no global of its own adds nothing, and it is an error
+  when that leaves no `--export` at all. So is a file when the input is
+  itself an IR, and a file that is no input, where a declaration of its
+  name is meant: that one is `--export .Name`.
 * **Module specifier** (e.g. `--export cloudflare:email`) — emit that
   module's declarations in its `pub mod`, attribute-attached.
 * **Declaration name** (e.g. `--export Request`, `--export

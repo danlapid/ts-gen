@@ -2530,7 +2530,9 @@ enum SignalMapKind {
   names it. A lib's map has one in each container that looks it up.
 * Each property is read as it is erased: a nested lookup as what it
   states, a type parameter of the map as any value, and a union as its
-  arms. An empty any property has is on `T`, not an arm.
+  arms. An empty any property has is on `T`, not an arm, and `T` has
+  each one a property has: over `{ a: A | null; b?: A }`, where `a` is
+  an `A!` and `b` an `A?`, `T` is `A?!`.
 * An open map (`Record<string, V>`) reads its value's type, and a type
   parameter as the class that bounds it.
 * Properties no enum can be declared of warn, and the lookup states
@@ -3895,10 +3897,12 @@ lost its `new` and its setters; the index reads `CloseEvent` and
 * an import, a declaration of a `declare module`, by the same rule;
 * an export, what [`--provides`](#--provides-results) states the module
   gives to JS;
-* a declaration the user names one (below).
+* a declaration the input names where a value is typed and the IR
+  doesn't ([What the input names](#what-the-input-names));
+* a declaration the user names one ([Naming a root](#naming-a-root)).
 
-An interface and a type alias are never roots: nothing of them is there
-at runtime.
+An interface and a type alias are no roots by themselves: nothing of
+them is there at runtime.
 
 **Edges** lead from a reached declaration to what it names:
 
@@ -3928,6 +3932,14 @@ at runtime.
   is one nothing names: the argument may be what a member the IR doesn't
   state is typed by. A parameter's constraint and default are reached as
   the parameter is.
+* How the generics name their parameters is settled for all of them
+  together, as the least that holds of each. One that passes its
+  parameter on names it as what it passes it to does, itself included:
+  `interface Emitter<M> { on<K extends keyof M>(type: K): Emitter<M> }`
+  names `M` as a map alone. A parameter that nothing names round such a
+  cycle (`interface A<T> { b: B<T> }`, `interface B<T> { a: A<T> }`) is
+  a value, as one nothing names is. So the walk reaches the same
+  whatever order the input declares them in.
 * A type alias is the type it stands for, reached as the alias is.
 * The lookup of a chain (`M[K]["inputs"]`) reads a property of a
   property: `M` is a map and what its properties are typed are values.
@@ -3937,6 +3949,16 @@ at runtime.
   which of its interfaces are type-level, which the IR that names them
   is held to. A lib (`--emit-lib`) is walked from its `--root`
   declarations as well.
+* An interface nothing reaches that extends a lib's `type interface` is
+  one too, and so is what extends it in turn: the lib binds nothing of
+  its map for a value of the heir to have. One a value is typed is an
+  error, which names the root the lib would keep its map whole by
+  (`ts-gen --root Name`, where the lib is lowered).
+* The walk is over the IR as it is written out, after everything else
+  the producer states of it: the type a lookup reads as [with its key
+  erased](#what-a-lookup-reads-as-with-its-key-erased) and the enums of
+  its unions are walked as a reader of the IR walks them, which is what
+  the IR's validator holds a `type interface` to.
 
 **States.** After the walk each interface is one of three:
 
@@ -3964,6 +3986,65 @@ parameters and its parents. It is its interface wherever a name is
 resolved, so `keyof`, an index and what a lookup reads [with its key
 erased](#what-a-lookup-reads-as-with-its-key-erased) are unchanged.
 
+A map that had more than properties is [warned
+of](#ir-lowering-warnings): `interface Api { fetch(url: string): void;
+name: string }` that only `keyof Api` names is a `type interface`
+without its `fetch`, and the warning names the member and the `--root`
+that keeps it. What a dictionary loses, its constructor and its
+setters, is not: no value of it is built or written. Nor does a map warn
+of what it no longer states, a constructor that requires nothing or a
+property whose union is read as one arm: the read is warned of where an
+index reads it.
+
+### What the input names
+
+The IR states less than the declarations do in places. A conditional or
+a mapped type reads as `Any`, a `this` parameter and a type predicate
+are dropped, a type argument that a lib's declaration doesn't take is
+gone, and what a class `implements` is [no
+parent](#a-classs-parents). A value of what such a type names crosses
+all the same, so the walk doesn't rely on the IR for it: each
+declaration the input names where a value is typed is reached as a
+value, read from the source as it is written.
+
+```ts
+interface Settings { depth: number }
+declare function get<K extends keyof Settings>(key: K): Settings[K];
+declare function isSettings(x: unknown): x is Settings;
+```
+
+`isSettings` lowers to `isSettings(x: Any): bool throws;`, which names
+nothing, and `Settings` is an `interface` all the same: the predicate
+names it.
+
+* A name is written where a value is typed anywhere but as the operand
+  of a `keyof` or the object of an index, which name a map; in the
+  constraint or the default of a type parameter, reached as the
+  parameter is; as the parent of an interface, reached as the interface
+  is; and as the operand of a `typeof`, which names no type.
+* A type argument of a generic the input declares is left to the walk:
+  it is reached as that declaration names its parameter, which the IR
+  states. An argument of any other generic, a lib's or a utility type,
+  is a value: `Iterator<string, Settings>` against `std`, whose
+  `Iterator` takes one argument, names `Settings` so.
+* Inside a type that is read as no type of its own, a conditional or a
+  mapped type, a `this` parameter, a type predicate and a constructor
+  type, every name is a value, the operand of a `keyof` and the argument
+  of one of the input's generics too: `g(): M extends object ? M :
+  never` makes `M` a value.
+* A declaration's own type parameter written there is a value for each
+  argument it is given: `interface Store<T> { all(): { [P in keyof T]:
+  T[P] } }` makes the `M` of a `Store<M>` a value, though no member of
+  `Store` in the IR names `T` as one.
+* What a class `implements` is a value: each of the class's values is
+  one.
+
+This only adds values. A name written so inside an interface that
+nothing reaches was a value before, as what an unreached declaration
+names is; the difference is a declaration reached as a map alone that
+names another where a value is typed, which is now a value whether or
+not the map is ever indexed.
+
 ### Naming a root
 
 A declaration named as a root is reached as a value, whatever else
@@ -3983,10 +4064,11 @@ keeps `SocketEventMap` the dictionary it was.
 
 The walk reads the declarations alone, so a value that crosses where
 they name no type is one it can't see: through `any`, `unknown` or
-`object`, through a `typeof` query (read as `Any`), through a type the
-producer [widened](#ir-lowering-warnings), or out of JS the declarations
-don't describe. An interface that is indexed somewhere and whose values
-cross only so is reduced wrongly:
+`object`, through a `typeof` query, which names a value and no type, or
+out of JS the declarations don't describe. What the producer reads less
+precisely than it is written [is seen](#what-the-input-names). An
+interface that is indexed somewhere and whose values cross only so is
+reduced wrongly:
 
 ```ts
 interface Settings { depth: number; label: string }
@@ -4402,6 +4484,11 @@ are:
   * A parent of a class after [the class it
     extends](#a-classs-parents) that is a class too, and one that is an
     interface of a `with` lib.
+  * The methods, statics and constructors of an interface that nothing
+    but a `keyof` or an index names, a [`type interface`](#reach):
+    `` `Api`: nothing but a `keyof` or an index names it, so it is a
+    `type interface` without its `fetch` and `close`; `--root Api`
+    keeps it whole ``.
   * A type alias's own declaration (`type Name = type;`, IR.md §3), when
     its type has no IR form (a conditional type), holds no value
     (`never`, `void`), is a union over its own type parameters (an enum

@@ -10361,6 +10361,141 @@ fn a_typeof_query_names_a_value_and_reaches_no_type() {
     assert!(text.contains("all(): Any throws;"), "{text}");
 }
 
+const EMPTIES: &str = "declare class A {}
+declare class B {}
+declare class Base {}
+declare class Left extends Base {}
+declare class Right extends Base {}";
+
+/// A `null` of one property and an `undefined` of another are both on
+/// what a lookup states: each is a property's absence, and neither is
+/// the other's.
+#[test]
+fn a_lookup_states_the_empties_of_every_property_it_reads() {
+    let text = ir(&format!(
+        "{EMPTIES}
+interface Two {{ a: A | null; b?: A }}
+interface Three {{ a: A | null; b?: A; c: B }}
+interface Apart {{ a: A | null; b?: B }}
+interface Family {{ a: Left | null; b?: Right }}
+interface Scalars {{ n: number | null; s?: string }}
+interface Under {{ a: A; b: A | null; c: A | undefined }}
+declare function two<K extends keyof Two>(key: K): Two[K];
+declare function three<K extends keyof Three>(key: K): Three[K];
+declare function apart<K extends keyof Apart>(key: K): Apart[K];
+declare function family<K extends keyof Family>(key: K): Family[K];
+declare function scalars<K extends keyof Scalars>(key: K): Scalars[K];
+declare function under<K extends keyof Under>(key: K): Under[K];"
+    ));
+    assert_lines(
+        &text,
+        &[
+            // One type.
+            "two<K in keyof Two>(key: K): Two[K] = A?! throws;",
+            "under<K in keyof Under>(key: K): Under[K] = A?! throws;",
+            // The enum of them, which has no empty as an arm.
+            "three<K in keyof Three>(key: K): Three[K] = ThreeKind?! throws;",
+            "apart<K in keyof Apart>(key: K): Apart[K] = ApartKind?! throws;",
+            "scalars<K in keyof Scalars>(key: K): Scalars[K] = ScalarsKind?! throws;",
+            // The class they extend.
+            "family<K in keyof Family>(key: K): Family[K] = Base?! throws;",
+        ],
+    );
+    assert_eq!(enum_arms(&text, "ThreeKind"), ["A(A);", "B(B);"]);
+    assert_eq!(enum_arms(&text, "ApartKind"), ["A(A);", "B(B);"]);
+    assert_eq!(enum_arms(&text, "ScalarsKind"), ["F64(f64);", "Str(str);"]);
+}
+
+/// Properties that share one empty state that one alone, and those with
+/// none state none.
+#[test]
+fn a_lookup_states_the_one_empty_its_properties_share() {
+    let text = ir(&format!(
+        "{EMPTIES}
+interface Nulls {{ a: A | null; b: A | null }}
+interface NullKinds {{ a: A | null; b: B | null }}
+interface NullFamily {{ a: Left | null; b: Right | null }}
+interface OneNull {{ a: A; b: A | null }}
+interface Options {{ a?: A; b?: A }}
+interface OptionKinds {{ a?: A; b?: B }}
+interface OptionFamily {{ a?: Left; b?: Right }}
+interface OneOption {{ a: A; b?: B }}
+interface Folded {{ a?: A | null; b: A }}
+interface Full {{ a: A; b: B }}
+declare function nulls<K extends keyof Nulls>(key: K): Nulls[K];
+declare function nullKinds<K extends keyof NullKinds>(key: K): NullKinds[K];
+declare function nullFamily<K extends keyof NullFamily>(key: K): NullFamily[K];
+declare function oneNull<K extends keyof OneNull>(key: K): OneNull[K];
+declare function options<K extends keyof Options>(key: K): Options[K];
+declare function optionKinds<K extends keyof OptionKinds>(key: K): OptionKinds[K];
+declare function optionFamily<K extends keyof OptionFamily>(key: K): OptionFamily[K];
+declare function oneOption<K extends keyof OneOption>(key: K): OneOption[K];
+declare function folded<K extends keyof Folded>(key: K): Folded[K];
+declare function full<K extends keyof Full>(key: K): Full[K];"
+    ));
+    assert_lines(
+        &text,
+        &[
+            "nulls<K in keyof Nulls>(key: K): Nulls[K] = A! throws;",
+            "nullKinds<K in keyof NullKinds>(key: K): NullKinds[K] = NullKindsKind! throws;",
+            "nullFamily<K in keyof NullFamily>(key: K): NullFamily[K] = Base! throws;",
+            "oneNull<K in keyof OneNull>(key: K): OneNull[K] = A! throws;",
+            "options<K in keyof Options>(key: K): Options[K] = A? throws;",
+            "optionKinds<K in keyof OptionKinds>(key: K): OptionKinds[K] = OptionKindsKind? throws;",
+            "optionFamily<K in keyof OptionFamily>(key: K): OptionFamily[K] = Base? throws;",
+            "oneOption<K in keyof OneOption>(key: K): OneOption[K] = OneOptionKind? throws;",
+            // One property's `null` and `undefined` are one absence
+            // unless `--strict-nullable` keeps them apart.
+            "folded<K in keyof Folded>(key: K): Folded[K] = A? throws;",
+            "full<K in keyof Full>(key: K): Full[K] = FullKind throws;",
+        ],
+    );
+    let strict = strict_ir(&format!(
+        "{EMPTIES}
+interface Folded {{ a?: A | null; b: A }}
+interface Mixed {{ a?: A | null; b: B | null; c?: B }}
+declare function folded<K extends keyof Folded>(key: K): Folded[K];
+declare function mixed<K extends keyof Mixed>(key: K): Mixed[K];"
+    ));
+    assert_lines(
+        &strict,
+        &[
+            "folded<K in keyof Folded>(key: K): Folded[K] = A?! throws;",
+            "mixed<K in keyof Mixed>(key: K): Mixed[K] = MixedKind?! throws;",
+        ],
+    );
+}
+
+/// What a lookup states is the same wherever it is written: a result, a
+/// parameter, a callback's parameter and its result, and a member's as a
+/// function's.
+#[test]
+fn a_lookup_states_every_empty_in_each_position() {
+    let text = ir(&format!(
+        "{EMPTIES}
+interface Two {{ a: A | null; b?: A }}
+interface Three {{ a: A | null; b?: A; c: B }}
+declare function on<K extends keyof Two>(key: K, handler: (v: Two[K]) => void): Two[K];
+declare function put<K extends keyof Three>(key: K, value: Three[K]): void;
+declare function make<K extends keyof Three>(key: K, make: () => Three[K]): void;
+declare class Store {{
+  get<K extends keyof Two>(key: K): Promise<Two[K]>;
+  each<K extends keyof Three>(key: K, handler: (v: Three[K]) => void): Three[K][];
+}}"
+    ));
+    assert_lines(
+        &text,
+        &[
+            "on<K in keyof Two>(key: K, handler: fn(Two[K] = A?!)): Two[K] = A?! throws;",
+            "put<K in keyof Three>(key: K, value: Three[K] = ThreeKind?!) throws;",
+            "make<K in keyof Three>(key: K, make: fn() -> Three[K] = ThreeKind?!) throws;",
+            "  get<K in keyof Two>(key: K): future<Two[K] = A?!>;",
+            "  each<K in keyof Three>(key: K, handler: fn(Three[K] = ThreeKind?!)): arr<Three[K] = ThreeKind?!> throws;",
+        ],
+    );
+    assert_eq!(enums(&text), ["ThreeKind"], "{text}");
+}
+
 #[test]
 fn a_map_in_a_namespace_or_a_module_is_a_type_interface() {
     let text = ir(&format!(
@@ -10521,11 +10656,238 @@ fn a_libs_type_interface_is_a_map_to_the_ir_that_names_it() {
         text.contains("type interface OwnMap extends LibMap {\n  get close(): Event;\n}"),
         "{text}"
     );
+    // So is one nothing names, and what extends it in turn: a value of
+    // either would be one of the lib's map.
+    let (text, errors) = lower(
+        "interface OwnMap extends LibMap { close: Event; }
+         interface Further extends OwnMap { error: Event; }",
+    );
+    assert_eq!(errors, [""; 0], "{text}");
+    assert!(
+        text.contains("type interface OwnMap extends LibMap {\n  get close(): Event;\n}"),
+        "{text}"
+    );
+    assert!(
+        text.contains("type interface Further extends OwnMap {\n  get error(): Event;\n}"),
+        "{text}"
+    );
     // The lib binds nothing of its map, so no value of it crosses here.
     let (text, errors) = lower("declare function take(map: LibMap): void;");
     assert_eq!(
         errors,
-        ["the lib `maps` declares `LibMap` a `type interface`, which no value is, and `take` names it where a value crosses: the lib keeps it whole as one of its roots"],
+        ["the lib `maps` declares `LibMap` a `type interface`, which no value is, and `take` names it where a value crosses: the lib keeps it whole as one of its roots (`ts-gen --root LibMap`)"],
+        "{text}"
+    );
+    let (text, errors) = lower(
+        "interface OwnMap extends LibMap { close: Event; }
+         declare function take(map: OwnMap): void;",
+    );
+    assert_eq!(
+        errors,
+        ["the lib `maps` declares `LibMap` a `type interface`, which no value is, and `OwnMap` names it where a value crosses: the lib keeps it whole as one of its roots (`ts-gen --root LibMap`)"],
+        "{text}"
+    );
+}
+
+#[test]
+fn a_cycle_of_generics_is_walked_the_same_in_every_order() {
+    let head = "interface Ev { type: string; }
+         interface M { open: Ev; }";
+    let x = "interface X<T extends Record<string, Ev>> { p: Y<T>; }";
+    let y = "interface Y<T extends Record<string, Ev>> { q: Z<T>; }";
+    let z = "interface Z<T extends Record<string, Ev>> {
+           f<K extends keyof T>(k: K): void;
+           g<K extends keyof X<T>>(k: K, v: X<T>[K]): void;
+         }";
+    for order in [
+        [x, y, z],
+        [x, z, y],
+        [y, x, z],
+        [y, z, x],
+        [z, x, y],
+        [z, y, x],
+    ] {
+        for root in ["X", "Y", "Z"] {
+            let src = format!(
+                "{head}\n{}\ndeclare const root: {root}<M>;",
+                order.join("\n")
+            );
+            let text = ir(&src);
+            assert_eq!(
+                decl_of(&text, "M"),
+                "type interface M {\n  get open(): Ev;\n}",
+                "{src}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_lookups_erased_type_is_walked_with_what_states_it() {
+    // `Children<M>[K] = TreeNode<M>` is stated once the unions are named:
+    // the walk is over the IR that has it.
+    let text = ir("interface Ev { type: string; }
+         interface MyEvents { open: Ev; close: Ev; }
+         interface TreeNode<M extends Record<string, Ev>> {
+           on<K extends keyof M>(type: K, cb: (e: M[K]) => void): void;
+           child<K extends keyof Children<M>>(side: K): Children<M>[K];
+         }
+         interface Children<M extends Record<string, Ev>> { left: TreeNode<M>; right: TreeNode<M>; }
+         declare const root: TreeNode<MyEvents>;");
+    assert!(
+        text.contains(
+            "child<K in keyof Children<M>>(side: K): Children<M>[K] = TreeNode<M> throws;"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("type interface MyEvents {"), "{text}");
+}
+
+/// `M` with a `keyof` of it, and `rest`: whether `M` is left the
+/// dictionary it is declared.
+#[track_caller]
+fn whole_beside(rest: &str) -> bool {
+    let text = ir(&format!(
+        "interface E {{ type: string; }}
+         interface M {{ a: E; b: E; }}
+         declare function k<K extends keyof M>(k: K): void;
+         {rest}"
+    ));
+    let whole = text.contains("\ninterface M {\n  @js(object");
+    assert!(whole || text.contains("\ntype interface M {"), "{text}");
+    whole
+}
+
+#[test]
+fn what_a_type_read_as_no_type_of_its_own_names_is_a_value() {
+    // Each is read as less than it is written, and what is left names no
+    // `M`: the source still does.
+    for erased in [
+        "declare function g(): M extends object ? M : never;",
+        "declare function g(x: unknown): x is M;",
+        "declare function g(x: unknown): asserts x is M;",
+        "declare function g(this: M, x: string): void;",
+        "declare function g(cb: (this: M) => void): void;",
+        "declare function g(x: new () => M): void;",
+        "declare function g(x: { [P in keyof M as `get${P}`]: M[P] }): void;",
+        "declare function g(x: Iterator<string, M>): void;",
+        "declare function g<T>(x: T & M): void;",
+        "declare class C implements M { a: E; b: E; }",
+        "interface Box<T> { v: T; } declare function g(x: Box<M> extends object ? string : number): void;",
+    ] {
+        assert!(whole_beside(erased), "{erased}");
+    }
+    // A `keyof`, an index's object and a parameter's constraint type no
+    // value of it, and neither does an interface that extends it.
+    for map in [
+        "declare function g(k: keyof M): void;",
+        "declare function g(v: M[\"a\"]): void;",
+        "declare function g<K extends keyof M>(v: M[K]): void;",
+        "interface Sub extends M { c: E; } declare function h<K extends keyof Sub>(k: K): void;",
+    ] {
+        assert!(!whole_beside(map), "{map}");
+    }
+}
+
+#[test]
+fn a_type_parameter_a_type_read_as_no_type_names_is_a_value() {
+    let store = |member: &str| {
+        let text = ir(&format!(
+            "interface E {{ type: string; }}
+             interface M {{ a: E; b: E; }}
+             declare class Store<T extends Record<string, any>> {{
+               get<K extends keyof T>(k: K): T[K];
+               {member}
+             }}
+             declare const s: Store<M>;"
+        ));
+        let whole = text.contains("\ninterface M {\n  @js(object");
+        assert!(whole || text.contains("\ntype interface M {"), "{text}");
+        whole
+    };
+    assert!(!store(""));
+    for erased in [
+        "all(): { [P in keyof T]: T[P] };",
+        "all(): T extends object ? T : never;",
+        "all(): T & { extra: string };",
+        "is(x: unknown): x is T;",
+        "each(cb: (this: T) => void): void;",
+    ] {
+        assert!(store(erased), "{erased}");
+    }
+    // A signature's own parameter of that name is no parameter of the class.
+    assert!(!store("map<T>(x: T extends object ? T : never): void;"));
+}
+
+#[test]
+fn a_map_that_loses_what_binds_is_warned_of() {
+    let lower = |src: &str| {
+        let (module, gctx) = crate::parse_source(src, None).unwrap();
+        let lowered = lower(&module, &gctx);
+        (text(&lowered), lowered.diagnostics)
+    };
+    let (text, warnings) = lower(
+        "interface Api { fetch(url: string): void; close(): void; name: string; }
+         declare function call<K extends keyof Api>(method: K): void;",
+    );
+    let map = "type interface Api {\n  get name(): str;\n}";
+    assert!(text.contains(map), "{text}");
+    assert_eq!(
+        warnings,
+        ["`Api`: nothing but a `keyof` or an index names it, so it is a `type interface` without its `fetch` and `close`; `--root Api` keeps it whole"]
+    );
+    // A dictionary's constructor and setters build and write a value, and
+    // a map has none.
+    let (text, warnings) = lower(
+        "interface Settings { depth: number; }
+         declare function get<K extends keyof Settings>(key: K): Settings[K];",
+    );
+    assert!(text.contains("type interface Settings {"), "{text}");
+    assert_eq!(warnings, [""; 0]);
+}
+
+#[test]
+fn a_map_warns_of_nothing_it_no_longer_states() {
+    let head = "interface Ev { type: string; }
+         interface Other { x: number; }";
+    let map = "interface M { b: Ev | Other; }";
+    let lower = |src: &str, with: &[ts_gen_abi::ir::Ir]| {
+        let (module, gctx) = crate::parse_source(&format!("{head}\n{src}"), None).unwrap();
+        let opts = Options {
+            with: with.to_vec(),
+            ..Options::default()
+        };
+        lower_with(&module, &gctx, &opts).diagnostics
+    };
+    // No value is read into the property of a map.
+    let keyed = "declare function keyed<K extends keyof M>(k: K): boolean;";
+    let warnings = lower(&format!("{map}\n{keyed}"), &[]);
+    assert_eq!(warnings, [""; 0]);
+    // One is where an index reads it.
+    let on = "declare function on<K extends keyof M>(k: K, cb: (v: M[K]) => void): void;";
+    let warnings = lower(&format!("{map}\n{on}"), &[]);
+    assert_eq!(
+        warnings,
+        ["`on(K,fn(M[K]))`: parameter `cb` reads `MB`, whose arms `Ev` and `Other` can't be told apart (an object): each reads as `Ev`"]
+    );
+    // A map has no constructor to require nothing.
+    let lib = "ir 1;\nlib maps;\n\ntype interface LibMap {\n  get open(): str;\n}\n";
+    let lib = ts_gen_abi::text::parse(lib).unwrap();
+    let warnings = lower(
+        "interface OwnMap extends LibMap { close: Ev; }
+         declare function own<K extends keyof OwnMap>(k: K): void;",
+        &[lib],
+    );
+    assert_eq!(warnings, [""; 0]);
+}
+
+#[test]
+fn what_a_provides_file_names_where_a_value_is_typed_is_a_value() {
+    let src = "interface Settings { depth: number }
+         declare function get<K extends keyof Settings>(key: K): Settings[K];";
+    let text = ir_providing(src, "export function is(x: unknown): x is Settings;");
+    assert!(
+        text.contains("\ninterface Settings {\n  @js(object"),
         "{text}"
     );
 }

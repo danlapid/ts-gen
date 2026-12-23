@@ -187,6 +187,12 @@ pub struct ScopeArena {
     /// any file: a query of one of them names it. Only the IR producer
     /// reads them.
     aliases: HashMap<String, Vec<String>>,
+    /// The names every file parsed writes where a value is typed. Only
+    /// the IR producer reads them.
+    valued: std::collections::HashSet<crate::parse::valued::Valued>,
+    /// The name of each class, interface, alias and enum that every file
+    /// parsed declares, in any scope.
+    declared: std::collections::HashSet<String>,
 }
 
 impl ScopeArena {
@@ -202,6 +208,8 @@ impl ScopeArena {
             module_docs: Default::default(),
             queried: Default::default(),
             aliases: HashMap::new(),
+            valued: Default::default(),
+            declared: Default::default(),
         }
     }
 
@@ -225,6 +233,26 @@ impl ScopeArena {
     /// The doc of each `declare module` block of `specifier`.
     pub fn module_docs(&self, specifier: &str) -> &[Option<String>] {
         self.module_docs.get(specifier).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn note_valued(&mut self, name: crate::parse::valued::Valued) {
+        self.valued.insert(name);
+    }
+
+    pub(crate) fn note_declared(&mut self, name: &str) {
+        self.declared.insert(name.to_string());
+    }
+
+    /// The names written where a value is typed, each with the
+    /// declaration whose type parameter it is, for one: but an argument
+    /// of a generic the input declares, which is a value's as that
+    /// declaration names its parameter.
+    pub(crate) fn valued(&self) -> impl Iterator<Item = (Option<&str>, &str)> {
+        let stated = |v: &&crate::parse::valued::Valued| {
+            !v.via.iter().any(|generic| self.declared.contains(generic))
+        };
+        let names = self.valued.iter().filter(stated);
+        names.map(|v| (v.owner.as_deref(), v.name.as_str()))
     }
 
     pub(crate) fn note_queried(&mut self, path: impl IntoIterator<Item = String>) {

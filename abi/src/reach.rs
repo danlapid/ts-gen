@@ -33,7 +33,13 @@ pub enum Roots<'r> {
     /// block, each class, and each interface or enum with a static or a
     /// constructor that runs a JS value. With them the declarations
     /// `named`, and then what none of those reach, which is kept whole.
-    Real { named: &'r [Location] },
+    /// `valued` are type parameters, each by its declaration and its
+    /// place among that declaration's, that a member the IR doesn't state
+    /// names as a value.
+    Real {
+        named: &'r [Location],
+        valued: &'r [(Location, usize)],
+    },
     /// Every declaration but a `type interface`, as the IR states them:
     /// what a valid IR's `type interface`s are reached from.
     Stated,
@@ -136,6 +142,10 @@ struct Walk<'s, 'a> {
     /// The type parameters in scope, innermost last, each with how it is
     /// named so far.
     scope: Vec<(&'a str, u8)>,
+    /// Whether a type parameter of a signature that nothing names has
+    /// its bound and default reached as a value's: not while
+    /// [`Walk::usages`] finds which are named.
+    unnamed_are_values: bool,
     /// The declarations named since the last [`Walk::take`].
     hits: Vec<(usize, u8)>,
     /// The bits a declaration is reached as that aren't followed yet.
@@ -151,6 +161,7 @@ pub fn reach(ir: &Ir, libs: &[&Ir], roots: Roots<'_>) -> Reach {
         sites: Vec::new(),
         index: HashMap::new(),
         scope: Vec::new(),
+        unnamed_are_values: true,
         hits: Vec::new(),
         pending: Vec::new(),
     };
@@ -158,6 +169,19 @@ pub fn reach(ir: &Ir, libs: &[&Ir], roots: Roots<'_>) -> Reach {
     walk.collect(&ir.items, None, None, &mut Vec::new(), &mut values);
     for (i, lib) in libs.iter().enumerate() {
         walk.collect(&lib.items, Some(i), None, &mut Vec::new(), &mut Vec::new());
+    }
+    if let Roots::Real { valued, .. } = roots {
+        for (loc, p) in valued {
+            let Some(&i) = walk.index.get(&(None, loc.clone())) else {
+                continue;
+            };
+            // As a value's, and as that of a property an index reads.
+            for b in [0, 2] {
+                if let Some(named) = walk.sites[i].usage[b].get_mut(*p) {
+                    *named |= VALUE;
+                }
+            }
+        }
     }
     walk.usages();
 
@@ -176,7 +200,7 @@ pub fn reach(ir: &Ir, libs: &[&Ir], roots: Roots<'_>) -> Reach {
     for i in 0..walk.sites.len() {
         let site = &walk.sites[i];
         let root = match roots {
-            Roots::Real { named } => named.contains(&site.loc) || has_value(site.decl),
+            Roots::Real { named, .. } => named.contains(&site.loc) || has_value(site.decl),
             Roots::Stated => match site.decl {
                 TypeDecl::Class(c) => !c.type_level,
                 TypeDecl::Enum(_) => true,
@@ -200,7 +224,11 @@ pub fn reach(ir: &Ir, libs: &[&Ir], roots: Roots<'_>) -> Reach {
                 _ => site.bits & VALUE == 0,
             };
             if own(site) && kept {
-                walk.hits.push((i, VALUE));
+                // A lib binds nothing of its map, so what extends one is
+                // no value either.
+                let whole = !walk.heir(i, &mut Vec::new());
+                walk.hits
+                    .push((i, if whole { VALUE } else { KEYED | PROPS }));
             }
         }
         walk.take("no declaration: it is kept whole");
@@ -235,6 +263,37 @@ fn has_value(decl: TypeDecl<'_>) -> bool {
 }
 
 impl<'a> Walk<'_, 'a> {
+    /// Whether the interface `i`, which nothing reaches, extends a lib's
+    /// `type interface`, through interfaces nothing reaches either.
+    fn heir(&self, i: usize, seen: &mut Vec<usize>) -> bool {
+        let site = &self.sites[i];
+        let TypeDecl::Class(c) = site.decl else {
+            return false;
+        };
+        if seen.contains(&i) || !site.interface() {
+            return false;
+        }
+        seen.push(i);
+        let cx = Context {
+            lib: site.lib,
+            ..site.loc.context()
+        };
+        let cx = cx.with_class(c);
+        c.extends.iter().any(|parent| {
+            let Some(Target::Decl(loc, _)) = self.sym.resolve(&parent.path, &cx) else {
+                return false;
+            };
+            let lib = self.sym.lib_of(&parent.path, &cx);
+            let Some(&p) = self.index.get(&(lib, loc.clone())) else {
+                return false;
+            };
+            match self.sites[p].decl {
+                TypeDecl::Class(parent) if lib.is_some() => parent.type_level,
+                _ => self.sites[p].bits == 0 && self.heir(p, seen),
+            }
+        })
+    }
+
     fn collect(
         &mut self,
         items: &'a [Decl],
@@ -293,22 +352,40 @@ impl<'a> Walk<'_, 'a> {
         }
     }
 
-    /// How each generic declaration names its type parameters, until
-    /// nothing is added: one's is through those of the declarations it
-    /// names.
+    /// How each generic declaration names its type parameters: the least
+    /// that holds of every declaration at once, one's being through those
+    /// of the declarations it names. A parameter that nothing names at
+    /// that point, round whatever cycle passes it on, is a value: a member
+    /// the IR doesn't state may be typed by it. What that names in turn
+    /// is then added, and only ever added, so the order the declarations
+    /// are in decides nothing.
     fn usages(&mut self) {
         let generic: Vec<usize> = (0..self.sites.len())
             .filter(|i| self.sites[*i].tparams() > 0)
             .collect();
+        self.unnamed_are_values = false;
+        self.settle(&generic);
+        for &i in &generic {
+            for named in &mut self.sites[i].usage[0] {
+                if *named == 0 {
+                    *named = VALUE;
+                }
+            }
+        }
+        self.unnamed_are_values = true;
+        self.settle(&generic);
+    }
+
+    fn settle(&mut self, generic: &[usize]) {
         loop {
             let mut changed = false;
-            for &i in &generic {
+            for &i in generic {
                 for (b, bit) in BITS.into_iter().enumerate() {
                     let used = self.expand(i, bit);
                     self.hits.clear();
-                    if self.sites[i].usage[b] != used {
-                        self.sites[i].usage[b] = used;
-                        changed = true;
+                    for (named, used) in self.sites[i].usage[b].iter_mut().zip(used) {
+                        changed |= *named | used != *named;
+                        *named |= used;
                     }
                 }
             }
@@ -432,7 +509,7 @@ impl<'a> Walk<'_, 'a> {
             let mut more = false;
             for (i, p) in ps.iter().enumerate() {
                 let named = match self.scope[start + i].1 {
-                    0 if value => VALUE,
+                    0 if value && self.unnamed_are_values => VALUE,
                     named => named,
                 };
                 let new = named & !followed[i];
@@ -548,8 +625,9 @@ impl<'a> Walk<'_, 'a> {
                     named |= self.sites[i].usage[b].get(p).copied().unwrap_or(0);
                 }
             }
-            // A parameter no member names, and an argument of no parameter.
-            if mode & VALUE != 0 && self.sites[i].usage[0].get(p).is_none_or(|u| *u == 0) {
+            // An argument of no parameter. A parameter no member names
+            // is a value by [`Walk::usages`].
+            if mode & VALUE != 0 && p >= self.sites[i].usage[0].len() {
                 named |= VALUE;
             }
             if named != 0 {
@@ -579,7 +657,11 @@ mod tests {
     fn real(src: &str, named: &[&str]) -> Reach {
         let ir = crate::text::parse(&format!("ir 1;\n{src}")).unwrap();
         let named: Vec<Location> = named.iter().map(|n| at(n)).collect();
-        reach(&ir, &[], Roots::Real { named: &named })
+        let roots = Roots::Real {
+            named: &named,
+            valued: &[],
+        };
+        reach(&ir, &[], roots)
     }
 
     const MAPS: &str = "interface E { get type(): str; }
@@ -700,6 +782,86 @@ mod tests {
         );
         assert_eq!(r.bits(&at("Base")), KEYED | PROPS);
         assert_eq!(r.bits(&at("BaseBag")), KEYED | VALUE);
+    }
+
+    const REC: &str = "interface Ev { get type(): str; }
+        interface Rec { @js(index) at(key: str): Any?; }
+        interface M { get open(): Ev; }";
+
+    #[test]
+    fn a_cycle_of_generics_settles_whatever_their_order() {
+        // `Z` keys `T`, and `X` and `Y` pass it on, round to `Z` again.
+        let x = "interface X<T: Rec> { get p(): Y<T>; }";
+        let y = "interface Y<T: Rec> { get q(): Z<T>; }";
+        let z = "interface Z<T: Rec> {
+            f<K in keyof T>(k: K);
+            g<K in keyof X<T>>(k: K, v: X<T>[K] = Any);
+        }";
+        let orders = [
+            [x, y, z],
+            [x, z, y],
+            [y, x, z],
+            [y, z, x],
+            [z, x, y],
+            [z, y, x],
+        ];
+        for order in orders {
+            for root in ["X", "Y", "Z"] {
+                let src = format!("{REC}\n{}\nget root(): {root}<M>;", order.join("\n"));
+                let r = real(&src, &[]);
+                assert_eq!(r.bits(&at("M")), KEYED, "{src}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_generic_that_names_itself_names_its_parameter_as_its_members_do() {
+        let r = real(
+            &format!(
+                "{REC}
+                 interface M2 {{ get open(): Ev; }}
+                 class Emitter<T: Rec> {{ on<K in keyof T>(k: K, f: fn(T[K] = Ev)): Emitter<T>; }}
+                 class Hub<T: Rec> {{ on<K in keyof T>(k: K); get sub(): Sub<T>; }}
+                 class Sub<T: Rec> {{ get hub(): Hub<T>; }}
+                 get e(): Emitter<M>;
+                 get h(): Hub<M2>;"
+            ),
+            &[],
+        );
+        assert_eq!(r.bits(&at("M")), KEYED | PROPS);
+        assert_eq!(r.bits(&at("M2")), KEYED);
+    }
+
+    #[test]
+    fn a_parameter_no_member_names_is_a_value_through_what_it_is_passed_to() {
+        let src = format!(
+            "{REC}
+             interface M2 {{ get open(): Ev; }}
+             interface Empty<T> {{}}
+             class Holds<T: Rec> {{ on<K in keyof T>(k: K); get held(): Empty<T>; }}
+             class Ping<T> {{ get pong(): Pong<T>; }}
+             class Pong<T> {{ get ping(): Ping<T>; }}
+             get h(): Holds<M>;
+             get p(): Ping<M2>;
+             on<K in keyof M, J in keyof M2>(k: K, j: J);"
+        );
+        let r = real(&src, &[]);
+        assert_eq!(r.bits(&at("M")), KEYED | VALUE);
+        // Round a cycle nothing names it either.
+        assert_eq!(r.bits(&at("M2")), KEYED | VALUE);
+    }
+
+    #[test]
+    fn a_parameter_stated_a_values_is_one_whatever_names_it() {
+        let src = format!(
+            "ir 1;\n{REC}\nclass Store<T: Rec> {{ at<K in keyof T>(k: K); }}\nget s(): Store<M>;"
+        );
+        let ir = crate::text::parse(&src).unwrap();
+        let valued = [(at("Store"), 0)];
+        for (valued, bits) in [(&valued[..], KEYED | VALUE), (&[], KEYED)] {
+            let roots = Roots::Real { named: &[], valued };
+            assert_eq!(reach(&ir, &[], roots).bits(&at("M")), bits);
+        }
     }
 
     #[test]

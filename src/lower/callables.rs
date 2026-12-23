@@ -3942,10 +3942,11 @@ impl<'a> Lowerer<'a> {
             }
         });
         stated.unwrap_or_else(|why| {
-            self.warn(format!(
-                "{}: {why}, so `new()` builds the empty object and requires nothing",
-                cx.location()
-            ));
+            let at = cx.location();
+            let warning =
+                format!("{at}: {why}, so `new()` builds the empty object and requires nothing");
+            self.requires_nothing.push((at, warning.clone()));
+            self.warn(warning);
             self.builds(&[], None).unwrap_or_default()
         })
     }

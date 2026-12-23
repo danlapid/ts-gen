@@ -1,4 +1,9 @@
-// ts-gen-wasm-bindgen --export .Event .CloseEvent .WireEventMap .TaskEventMap .Wire .TaskWire .ListenOptions .Tuner .BaseBag .Bag .takeBag .hasBase .Anchor .TagMap .createElement .AnyEvents .Slots .Item .onAny .setSlot .ClassMap .VarMap .onClass .onVar .Read .Unread .IndexedMap .KeyedMap .indexed .keyed .Alone .HeldMap .Holder .onHeld .Handlers .Jack .onHandler .RootedMap .onRooted .Feeds
+// ts-gen-wasm-bindgen --export .Event .CloseEvent .Wire .TaskWire .ListenOptions .Tuner .BaseBag .Bag .takeBag .hasBase .Anchor .createElement .Item .onAny .setSlot .ClassMap .VarMap .onClass .onVar .Read .Unread .indexed .keyed .Alone .HeldMap .Holder .onHeld .Handlers .Jack .onHandler .RootedMap .onRooted .Feeds .GuardedMap .onGuarded .isGuarded .ChosenMap .onChosen .chosen .Chain .chain .StoredMap .Store .store .onApi .PlugMap .Plug .onPlug
+// parse (x1) warning: Conditional types are not supported, reading as an untyped value
+// parse (x1) warning: `{ [P in keyof T]: T[P] }` could not be evaluated, approximating as `mapped type`
+// `chosen`: `conditional type` has no IR type and reads as `Any`
+// `Store.all`: `mapped type` has no IR type and reads as `Any`
+// `ApiMap`: nothing but a `keyof` or an index names it, so it is a `type interface` without its `close`; `--root ApiMap` keeps it whole
 ir 1;
 
 interface Event {
@@ -191,6 +196,75 @@ namespace Feeds {
   }
 
   onFeed<K in keyof FeedMap>(type: K, listener: fn(FeedMap[K] = Event)) throws;
+}
+
+interface GuardedMap {
+  @js(object = { open = open })
+  new(open: Event);
+  get open(): Event;
+  set open(value: Event);
+}
+
+onGuarded<K in keyof GuardedMap>(type: K) throws;
+isGuarded(value: Any): bool throws;
+
+interface ChosenMap {
+  @js(object = { open = open })
+  new(open: Event);
+  get open(): Event;
+  set open(value: Event);
+}
+
+onChosen<K in keyof ChosenMap>(type: K) throws;
+chosen(): Any throws;
+
+type interface ChainMap {
+  get open(): Event;
+}
+
+class Chain<M: Record<Event>> {
+  on<K in keyof M>(type: K, listener: fn(M[K] = Event)): Chain<M> throws;
+}
+
+get chain(): Chain<ChainMap>;
+
+interface StoredMap {
+  @js(object = { open = open })
+  new(open: Event);
+  get open(): Event;
+  set open(value: Event);
+}
+
+class Store<T: Record<Event>> {
+  has<K in keyof T>(key: K): bool throws;
+  all(): Any throws;
+}
+
+get store(): Store<StoredMap>;
+
+type interface ApiMap {
+  get open(): Event;
+}
+
+onApi<K in keyof ApiMap>(type: K) throws;
+
+interface PlugMap {
+  @js(object = { open = open })
+  new(open: Event);
+  get open(): Event;
+  set open(value: Event);
+}
+
+class Plug {
+  get open(): Event;
+  set open(value: Event);
+}
+
+onPlug<K in keyof PlugMap>(type: K) throws;
+
+type interface Record<V> {
+  @js(index)
+  at(key: str): V?;
 }
 
 enum ListenOptionsKind {

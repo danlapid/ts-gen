@@ -2345,6 +2345,6 @@ fn a_libs_type_interface_is_held_to_by_the_ir_that_names_it() {
     assert_eq!(check("on<K in keyof M>(k: K, f: fn(M[K] = Str));"), [""; 0]);
     assert_eq!(
         check("take(m: M);"),
-        ["the lib `maps` declares `M` a `type interface`, which no value is, and `take` names it where a value crosses: the lib keeps it whole as one of its roots"]
+        ["the lib `maps` declares `M` a `type interface`, which no value is, and `take` names it where a value crosses: the lib keeps it whole as one of its roots (`ts-gen --root M`)"]
     );
 }

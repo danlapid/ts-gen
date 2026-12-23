@@ -16,6 +16,7 @@ pub mod merge;
 pub mod resolve;
 pub mod scope;
 pub mod types;
+pub(crate) mod valued;
 
 use std::path::{Path, PathBuf};
 
@@ -181,6 +182,7 @@ fn parse_single_file(
 
     let program = &parser_return.program;
     types::note_type_queries(program, &mut gctx.scopes);
+    valued::note_valued(program, &mut gctx.scopes);
     let doc_comments = docs::DocComments::new(&program.comments, source);
     for tag in doc_comments.removed_tags() {
         let message = "`@tw-rejects` is gone: `@throws` names what a `Promise` rejects with";

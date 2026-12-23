@@ -732,6 +732,52 @@ mod generators {
         assert!(ir.contains(whole), "{ir}");
         let ir = run(&["-ESettings"]);
         assert!(ir.contains(whole), "{ir}");
+        let ir = run(&["--export=get", "Settings"]);
+        assert!(ir.contains(whole), "{ir}");
+    }
+
+    /// A file's globals are what a generator declares by itself, which a
+    /// `type interface` is none of.
+    #[test]
+    fn a_files_globals_name_no_type_interface() {
+        let d = scratch("export-maps");
+        let log = d.join("args");
+        std::fs::write(d.join("api.d.ts"), super::MAP).unwrap();
+        script(&d.join("generator"), "printf '%s\\n' \"$@\" > \"$LOG\"\n");
+        let mut c = bin();
+        c.env("TS_GEN_FAKE", d.join("generator"))
+            .env("LOG", &log)
+            .current_dir(&d)
+            .args(["--lang", "fake", "-i", "api.d.ts", "--", "--export"])
+            .arg("api.d.ts");
+        stdout(&c.output().unwrap());
+        assert_eq!(lines(&log)[4..], ["--export", ".get"]);
+    }
+
+    /// A value of `--export` that is a file is read as one, so a file no
+    /// input names says how a declaration of its name is spelt.
+    #[test]
+    fn an_export_of_a_file_that_is_no_input_is_an_error() {
+        let d = scratch("export-no-input");
+        std::fs::write(d.join("api.d.ts"), super::MAP).unwrap();
+        std::fs::write(d.join("Settings"), "").unwrap();
+        script(&d.join("generator"), "exit 0\n");
+        let run = |exports: &[&str]| {
+            let mut c = bin();
+            c.env("TS_GEN_FAKE", d.join("generator"))
+                .current_dir(&d)
+                .args(["--lang", "fake", "-i", "api.d.ts", "--", "--export"])
+                .args(exports);
+            c.output().unwrap()
+        };
+        let out = run(&["get", "Settings"]);
+        assert!(!out.status.success());
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("--export: `Settings` is a file that is no input: a declaration of that name is `.Settings`"),
+            "{err}"
+        );
+        assert!(run(&["get", ".Settings"]).status.success());
     }
 
     /// What the lowering warns of is printed here, once, as `--ir` prints

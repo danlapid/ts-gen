@@ -601,6 +601,168 @@ pub mod feeds {
         ) -> Result<(), JsValue>;
     }
 }
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    # [wasm_bindgen (extends = Object , is_type_of = JsValue :: is_object)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub type GuardedMap;
+    #[wasm_bindgen(method, getter)]
+    pub fn open(this: &GuardedMap) -> Event;
+    #[wasm_bindgen(method, setter)]
+    pub fn set_open(this: &GuardedMap, val: &Event);
+}
+impl GuardedMap {
+    #[doc = " Construct a new [`GuardedMap`]."]
+    pub fn new(open: &Event) -> GuardedMap {
+        let inner: GuardedMap = JsCast::unchecked_into(js_sys::Object::new());
+        inner.set_open(open);
+        inner
+    }
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = "onGuarded")]
+    pub fn on_guarded(r#type: impl ::wasm_bindgen::JsStringLike) -> Result<(), JsValue>;
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = "isGuarded")]
+    pub fn is_guarded(value: &JsValue) -> Result<bool, JsValue>;
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    # [wasm_bindgen (extends = Object , is_type_of = JsValue :: is_object)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub type ChosenMap;
+    #[wasm_bindgen(method, getter)]
+    pub fn open(this: &ChosenMap) -> Event;
+    #[wasm_bindgen(method, setter)]
+    pub fn set_open(this: &ChosenMap, val: &Event);
+}
+impl ChosenMap {
+    #[doc = " Construct a new [`ChosenMap`]."]
+    pub fn new(open: &Event) -> ChosenMap {
+        let inner: ChosenMap = JsCast::unchecked_into(js_sys::Object::new());
+        inner.set_open(open);
+        inner
+    }
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = "onChosen")]
+    pub fn on_chosen(r#type: impl ::wasm_bindgen::JsStringLike) -> Result<(), JsValue>;
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    #[wasm_bindgen(catch)]
+    pub fn chosen() -> Result<JsValue, JsValue>;
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    # [wasm_bindgen (is_type_of = | _ | false)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub type ChainMap;
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    # [wasm_bindgen (extends = Object)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub type Chain<M = JsValue>;
+    #[wasm_bindgen(method, catch)]
+    pub fn on<M>(
+        this: &Chain<M>,
+        r#type: impl ::wasm_bindgen::JsStringLike,
+        listener: &Function<fn(Event) -> Undefined>,
+    ) -> Result<Chain<M>, JsValue>;
+}
+impl<M> Chain<M> {
+    pub fn on_typed<K: MapKey<M>>(
+        &self,
+        listener: &Function<fn(<K as MapKey<M>>::Value) -> Undefined>,
+    ) -> Result<Chain<M>, JsValue> {
+        self.on(
+            <K as MapKey<M>>::KEY,
+            ::wasm_bindgen::JsCast::unchecked_ref(listener),
+        )
+    }
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    #[wasm_bindgen(getter)]
+    pub fn chain() -> Chain<ChainMap>;
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    # [wasm_bindgen (extends = Object , is_type_of = JsValue :: is_object)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub type StoredMap;
+    #[wasm_bindgen(method, getter)]
+    pub fn open(this: &StoredMap) -> Event;
+    #[wasm_bindgen(method, setter)]
+    pub fn set_open(this: &StoredMap, val: &Event);
+}
+impl StoredMap {
+    #[doc = " Construct a new [`StoredMap`]."]
+    pub fn new(open: &Event) -> StoredMap {
+        let inner: StoredMap = JsCast::unchecked_into(js_sys::Object::new());
+        inner.set_open(open);
+        inner
+    }
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    # [wasm_bindgen (extends = Object)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub type Store<T = JsValue>;
+    #[wasm_bindgen(method, catch)]
+    pub fn has<T>(this: &Store<T>, key: impl ::wasm_bindgen::JsStringLike)
+        -> Result<bool, JsValue>;
+    #[wasm_bindgen(method, catch)]
+    pub fn all<T>(this: &Store<T>) -> Result<JsValue, JsValue>;
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    #[wasm_bindgen(getter)]
+    pub fn store() -> Store<StoredMap>;
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = "onApi")]
+    pub fn on_api(r#type: impl ::wasm_bindgen::JsStringLike) -> Result<(), JsValue>;
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    # [wasm_bindgen (extends = Object , is_type_of = JsValue :: is_object)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub type PlugMap;
+    #[wasm_bindgen(method, getter)]
+    pub fn open(this: &PlugMap) -> Event;
+    #[wasm_bindgen(method, setter)]
+    pub fn set_open(this: &PlugMap, val: &Event);
+}
+impl PlugMap {
+    #[doc = " Construct a new [`PlugMap`]."]
+    pub fn new(open: &Event) -> PlugMap {
+        let inner: PlugMap = JsCast::unchecked_into(js_sys::Object::new());
+        inner.set_open(open);
+        inner
+    }
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    # [wasm_bindgen (extends = Object)]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub type Plug;
+    #[wasm_bindgen(method, getter)]
+    pub fn open(this: &Plug) -> Event;
+    #[wasm_bindgen(method, setter)]
+    pub fn set_open(this: &Plug, val: &Event);
+}
+#[wasm_bindgen(experimental_generic_mono)]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = "onPlug")]
+    pub fn on_plug(r#type: impl ::wasm_bindgen::JsStringLike) -> Result<(), JsValue>;
+}
 #[wasm_bindgen(private)]
 #[derive(Clone, Debug)]
 pub enum ListenOptionsKind {
@@ -701,6 +863,17 @@ pub mod rooted_map {
     #[doc = " `open` of [`RootedMap`]."]
     pub struct Open;
     impl MapKey<RootedMap> for Open {
+        type Value = Event;
+        const KEY: &'static str = "open";
+    }
+}
+#[doc = " The keys of [`ChainMap`]."]
+pub mod chain_map {
+    #[allow(unused_imports)]
+    use super::*;
+    #[doc = " `open` of [`ChainMap`]."]
+    pub struct Open;
+    impl MapKey<ChainMap> for Open {
         type Value = Event;
         const KEY: &'static str = "open";
     }

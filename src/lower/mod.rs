@@ -397,23 +397,50 @@ pub fn names_declaration(ir: &abi::Ir, libs: &[abi::Ir], spec: &str) -> bool {
 /// `M` of a `keyof M` and of an `M[K]`, is a `type interface` (IR.md §4):
 /// its properties and its parents, and nothing that binds. `roots` are
 /// declarations a value is one of whatever reaches them.
-fn settle_reach(ir: &mut abi::Ir, libs: &[abi::Ir], roots: &[String]) {
+fn settle_reach(
+    ir: &mut abi::Ir,
+    libs: &[abi::Ir],
+    roots: &[String],
+    written: &[(Option<&str>, &str)],
+) -> (Vec<String>, Vec<String>) {
     use ts_gen_abi::reach::{self, Roots};
     let libs: Vec<&abi::Ir> = libs.iter().collect();
     let symbols = Symbols::with_libs(ir, &libs);
     let named = roots
         .iter()
         .filter_map(|spec| root_named(ir, &symbols, spec));
-    let named: Vec<Location> = named.collect();
-    let reach = reach::reach(ir, &libs, Roots::Real { named: &named });
+    let mut named: Vec<Location> = named.collect();
+    // What the source names where a value is typed is a value's, whatever
+    // the IR kept of the type that named it (`parse::valued`).
+    let mut declared = Vec::new();
+    type_decls(&ir.items, None, &mut Vec::new(), &mut declared);
+    let mut valued = Vec::new();
+    for (owner, name) in written {
+        for (loc, names, tparams) in &declared {
+            match owner {
+                None if names.contains(name) => named.push(loc.clone()),
+                Some(owner) if names.contains(owner) => {
+                    let at = tparams.iter().position(|p| p == name);
+                    valued.extend(at.map(|at| (loc.clone(), at)));
+                }
+                _ => {}
+            }
+        }
+    }
+    let roots = Roots::Real {
+        named: &named,
+        valued: &valued,
+    };
+    let reach = reach::reach(ir, &libs, roots);
     let maps: HashSet<Location> = reach.type_level_all().into_iter().cloned().collect();
     drop(symbols);
-    fn state(items: &mut [abi::Decl], at: &mut Location, maps: &HashSet<Location>) {
+    type Maps = HashSet<Location>;
+    fn state(items: &mut [abi::Decl], at: &mut Location, maps: &Maps, lost: &mut Vec<String>) {
         for d in items {
             match d {
                 abi::Decl::Namespace(n) => {
                     at.path.push(n.name.clone());
-                    state(&mut n.items, at, maps);
+                    state(&mut n.items, at, maps, lost);
                     at.path.pop();
                 }
                 abi::Decl::Module(m) => {
@@ -421,11 +448,39 @@ fn settle_reach(ir: &mut abi::Ir, libs: &[abi::Ir], roots: &[String]) {
                         module: Some(m.spec.clone()),
                         path: Vec::new(),
                     };
-                    state(&mut m.items, &mut inner, maps);
+                    state(&mut m.items, &mut inner, maps, lost);
                 }
                 abi::Decl::Class(c) => {
                     at.path.push(c.name.clone());
                     if maps.contains(at) {
+                        // A dictionary's constructor, its setters and the
+                        // writer of an open map build and write a value,
+                        // which a map has none of.
+                        let written = |m: &&abi::Member| match &m.kind {
+                            _ if m.is_static => true,
+                            abi::MemberKind::Set(_) => false,
+                            abi::MemberKind::New(None) => {
+                                abi::JsEntries::object(&m.meta.attrs.js[..]).is_none()
+                            }
+                            _ => m.indexing().is_none() && !reach::is_property(m),
+                        };
+                        let mut names: Vec<String> = Vec::new();
+                        for m in c.members.iter().filter(written) {
+                            let name = format!("`{}`", m.kind.name().unwrap_or("new"));
+                            if !names.contains(&name) {
+                                names.push(name);
+                            }
+                        }
+                        if let Some((last, rest)) = names.split_last() {
+                            let name = at.path.join(".");
+                            let names = match rest {
+                                [] => last.clone(),
+                                rest => format!("{} and {last}", rest.join(", ")),
+                            };
+                            lost.push(format!(
+                                "`{name}`: nothing but a `keyof` or an index names it, so it is a `type interface` without its {names}; `--root {name}` keeps it whole"
+                            ));
+                        }
                         c.type_level = true;
                         c.members.retain(reach::is_property);
                         c.assoc.clear();
@@ -438,12 +493,53 @@ fn settle_reach(ir: &mut abi::Ir, libs: &[abi::Ir], roots: &[String]) {
             }
         }
     }
+    let mut lost = Vec::new();
     if !maps.is_empty() {
         let mut at = Location {
             module: None,
             path: Vec::new(),
         };
-        state(&mut ir.items, &mut at, &maps);
+        state(&mut ir.items, &mut at, &maps, &mut lost);
+    }
+    let names = maps.iter().filter_map(|map| map.path.last().cloned());
+    (names.collect(), lost)
+}
+
+/// Each class, interface, enum and alias of `items`: where it is, the
+/// names a source has it by, its own and the one it binds JS by, and its
+/// type parameters.
+fn type_decls<'a>(
+    items: &'a [abi::Decl],
+    module: Option<&str>,
+    ns: &mut Vec<String>,
+    out: &mut Vec<(Location, Vec<&'a str>, Vec<&'a str>)>,
+) {
+    for d in items {
+        let tparams: Vec<&str> = match d {
+            abi::Decl::Namespace(n) => {
+                ns.push(n.name.clone());
+                type_decls(&n.items, module, ns, out);
+                ns.pop();
+                continue;
+            }
+            abi::Decl::Module(m) => {
+                type_decls(&m.items, Some(&m.spec), &mut Vec::new(), out);
+                continue;
+            }
+            abi::Decl::Member(_) => continue,
+            abi::Decl::Class(c) => c.tparams.iter().map(|p| p.name.as_str()).collect(),
+            abi::Decl::Alias(a) => a.tparams.iter().map(|p| p.name.as_str()).collect(),
+            abi::Decl::Enum(_) => Vec::new(),
+        };
+        let Some(name) = d.name() else {
+            continue;
+        };
+        let loc = Location {
+            module: module.map(Into::into),
+            path: ns.iter().cloned().chain([name.to_string()]).collect(),
+        };
+        let renamed = abi::JsEntries::rename(&d.meta().attrs.js[..]);
+        out.push((loc, [name].into_iter().chain(renamed).collect(), tparams));
     }
 }
 
@@ -940,6 +1036,9 @@ pub(crate) struct Lowerer<'a> {
     reached: std::cell::RefCell<HashMap<String, HashSet<String>>>,
     /// The stubs of names nothing declares, a lib type's or not.
     nowhere: indexmap::IndexSet<String>,
+    /// The warnings of a constructor that requires nothing, each with the
+    /// location of its interface.
+    requires_nothing: Vec<(String, String)>,
     /// The `Record` interfaces referenced, by name.
     records: indexmap::IndexSet<&'static str>,
     /// The key parameters of the signature being lowered as written.
@@ -1070,6 +1169,7 @@ impl<'a> Lowerer<'a> {
             stubs: IndexMap::new(),
             reached: Default::default(),
             nowhere: indexmap::IndexSet::new(),
+            requires_nothing: Vec::new(),
             records: Default::default(),
             keyed: Vec::new(),
             lib_written: lib_written(&opts.with, &lib_types),
@@ -1857,9 +1957,6 @@ impl<'a> Lowerer<'a> {
         for warning in settle_heritage(&mut ir, &self.opts.with) {
             self.warn(warning);
         }
-        let lib_roots = self.opts.lib.iter().flat_map(|l| &l.roots);
-        let roots: Vec<String> = lib_roots.chain(&self.opts.roots).cloned().collect();
-        settle_reach(&mut ir, &self.opts.with, &roots);
         // An overload `settle_unions` leaves to derive names nothing the
         // one it derives from doesn't.
         unnamed::sweep(&mut ir, &self.opts.with, &made_up);
@@ -1890,6 +1987,27 @@ impl<'a> Lowerer<'a> {
             self.warn(warning);
         }
         refine::arms(&mut ir, &self.opts.with);
+        // Over the IR as it is read: what the passes above state, a
+        // lookup's erased type among it, is walked as a reader walks it.
+        // The reads below are of what is left, so a map warns of none.
+        let lib_roots = self.opts.lib.iter().flat_map(|l| &l.roots);
+        let roots: Vec<String> = lib_roots.chain(&self.opts.roots).cloned().collect();
+        let valued: Vec<_> = self.gctx.scopes.valued().collect();
+        let (maps, lost) = settle_reach(&mut ir, &self.opts.with, &roots, &valued);
+        let built = std::mem::take(&mut self.requires_nothing);
+        let gone = |at: &String| maps.iter().any(|map| *at == format!("`{map}`"));
+        let gone: Vec<String> = built
+            .into_iter()
+            .filter(|b| gone(&b.0))
+            .map(|b| b.1)
+            .collect();
+        let kept = |d: &String| !gone.contains(d);
+        let reads = self.diagnostics[..reads].iter().filter(|d| kept(d)).count();
+        self.diagnostics.retain(kept);
+        for warning in lost {
+            self.warn(warning);
+        }
+        unnamed::sweep(&mut ir, &self.opts.with, &made_up);
         let mut found = indistinct_reads(&ir, &self.opts.with, false, &written);
         let mut seen = HashSet::new();
         found.retain(|w| !self.diagnostics.contains(w) && seen.insert(w.clone()));

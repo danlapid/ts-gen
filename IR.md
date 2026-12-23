@@ -612,7 +612,9 @@ class Socket {
   parent of a `type interface`. A type argument is named as its
   parameter is, so `Socket<SocketEventMap>` names a map where `Socket<M>`
   only keys and indexes `M`, and an alias is named as the type it stands
-  for.
+  for. A declaration that passes its parameter on names it as what it
+  is passed to does, and a parameter that nothing names, round whatever
+  declarations pass it to each other, is a value's.
 * Named where a value crosses, it is a validation error: a parameter, a
   result, a property, an element, a payload, a parent of a class or of an
   interface a value is one of, and the type an index states (`M[K] =
