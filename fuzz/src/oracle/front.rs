@@ -13,7 +13,7 @@ use ts_gen_abi::ir::*;
 use ts_gen_abi::key::{Declared, Keyed, Keys, Role};
 use ts_gen_abi::resolve::{Context, Target, TypeDecl};
 use ts_gen_abi::validate::validate;
-use ts_gen_abi::{text, union};
+use ts_gen_abi::{reach, text, union};
 
 use crate::gen::dts::{self, For};
 use crate::{gaps, stage, Failure, Oracle, Source};
@@ -266,12 +266,21 @@ fn reduced(ir: &Ir, whole: &[String]) -> Vec<(&'static str, String)> {
     reduced.into_iter().map(|name| (what, line(name))).collect()
 }
 
+/// The interface `c` as the `type interface` the lowering states where it
+/// is reached as a map alone.
+fn as_map(c: &Class) -> Class {
+    let mut map = c.clone();
+    reach::as_map(&mut map);
+    map
+}
+
 /// LOWERING.md, "What the IR doesn't state": what the parse notes of a
 /// type it reads as less than is written says which interfaces are
 /// values, and nothing else of the IR. `unnoted` is the IR of `kept`'s
 /// text with nothing noted. Gives each declaration of `kept` that it has
-/// another of in its place, but for an `interface` that is a `type
-/// interface` there, whatever its members.
+/// another of in its place, but for an `interface` that is there the
+/// `type interface` it reduces to: its properties, and nothing else of
+/// its members.
 fn noted(kept: &[Decl], unnoted: &[Decl]) -> Vec<(&'static str, String)> {
     let what = "what the parse notes changes more of the IR than which interfaces are values";
     if kept.len() != unnoted.len() {
@@ -289,8 +298,7 @@ fn noted(kept: &[Decl], unnoted: &[Decl]) -> Vec<(&'static str, String)> {
             (Decl::Module(x), Decl::Module(y)) if x.spec == y.spec => {
                 out.extend(noted(&x.items, &y.items))
             }
-            (Decl::Class(x), Decl::Class(y))
-                if x.name == y.name && !x.type_level && y.type_level => {}
+            (Decl::Class(x), Decl::Class(y)) if !x.type_level && as_map(x) == *y => {}
             _ => {
                 let (x, y) = (decl_text(x), decl_text(y));
                 out.push((what, format!("{x}\n  is, with nothing noted:\n{y}")));
@@ -1648,7 +1656,8 @@ f(x: Any): bool throws;
     /// the one and a `type interface` of the other, which is what the
     /// producer lowers the text to with nothing noted. It finds a
     /// function that differs too, an interface that is a `type
-    /// interface` only with the notes kept, and a declaration more.
+    /// interface` only with the notes kept, a `type interface` that
+    /// isn't the properties of the whole one, and a declaration more.
     #[test]
     fn what_is_noted_changes_only_what_is_a_value() {
         let kept = lower(NAMED, false).unwrap();
@@ -1670,6 +1679,16 @@ f(x: Any): bool throws;
         let found = noted(&reduced.items, &kept.items);
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].1.starts_with("type interface M {"), "{found:?}");
+
+        // A `type interface` that isn't the properties of the whole one:
+        // one fewer, and one of another type.
+        for (property, other) in [("  get b(): E;\n", ""), ("get b(): E;", "get b(): str;")] {
+            let other = text::parse(&REDUCED.replace(property, other)).unwrap();
+            let found = noted(&kept.items, &other.items);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0].1.starts_with("interface M {"), "{found:?}");
+            assert!(found[0].1.contains("nothing noted:\ntype interface M {"));
+        }
 
         let found = noted(&kept.items, &reduced.items[1..]);
         let line = "4 declarations are 3 with nothing noted";

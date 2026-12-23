@@ -140,7 +140,7 @@ fn snapshots() {
 }
 
 /// The first declaration of `kept` that `unnoted` has another of, but an
-/// interface that is a `type interface` there.
+/// interface that is the `type interface` of it there.
 fn first_other_difference(
     kept: &[ts_gen_abi::ir::Decl],
     unnoted: &[ts_gen_abi::ir::Decl],
@@ -158,8 +158,10 @@ fn first_other_difference(
         (Decl::Module(x), Decl::Module(y)) if x.spec == y.spec => {
             first_other_difference(&x.items, &y.items)
         }
-        (Decl::Class(x), Decl::Class(y)) if x.name == y.name && !x.type_level && y.type_level => {
-            None
+        (Decl::Class(x), Decl::Class(y)) if !x.type_level && y.type_level => {
+            let mut map = x.clone();
+            ts_gen_abi::reach::as_map(&mut map);
+            (map != *y).then(|| format!("{x:?}\n  is {y:?}"))
         }
         _ => Some(format!("{x:?}\n  is {y:?}")),
     })

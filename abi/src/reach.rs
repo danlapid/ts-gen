@@ -573,7 +573,8 @@ impl<'a> Walk<'_, 'a> {
 
     /// Names what the types of the declaration `i` that the IR doesn't
     /// state did, where it is reached as `bit`, and returns how each
-    /// names a type parameter of the declaration.
+    /// names a type parameter of the declaration: none is marked as one
+    /// the IR names, which [`Walk::leave`] is to find first.
     fn erased(&mut self, i: usize, bit: u8, cx: &Context<'_>) -> Vec<(String, u8)> {
         let (mut params, mut decls, mut types) = (Vec::new(), Vec::new(), Vec::new());
         for (when, how, names) in &self.sites[i].erased {
@@ -592,8 +593,15 @@ impl<'a> Walk<'_, 'a> {
         for (j, how) in decls {
             self.erased_as(j, how);
         }
+        let stated: Vec<u8> = self.scope.iter().map(|p| p.1).collect();
         for t in types {
             self.ty(&t, VALUE, cx);
+        }
+        for (p, stated) in self.scope.iter_mut().zip(stated) {
+            if p.1 != stated {
+                params.push((p.0.to_string(), p.1 & !stated));
+                p.1 = stated;
+            }
         }
         params
     }
@@ -809,6 +817,20 @@ impl<'a> Walk<'_, 'a> {
 /// `@js(index)` reader of an open map.
 pub fn is_property(m: &Member) -> bool {
     !m.is_static && (matches!(m.kind, MemberKind::Get(_)) || m.indexing() == Some(Indexing::Get))
+}
+
+/// Makes the interface `c` the `type interface` it is where it is reached
+/// as a map alone: what it is declared with and its properties, which a
+/// `keyof` and an index read, and nothing that builds, writes or tests a
+/// value.
+pub fn as_map(c: &mut Class) {
+    c.type_level = true;
+    c.members.retain(is_property);
+    c.assoc.clear();
+    c.meta
+        .attrs
+        .js
+        .retain(|e| !matches!(e, JsEntry::Instance(_)));
 }
 
 #[cfg(test)]
@@ -1128,6 +1150,26 @@ mod tests {
             r.via(None, &at("Api"), VALUE),
             Some("no declaration: it is kept whole")
         );
+    }
+
+    #[test]
+    fn an_erased_type_leaves_a_parameter_the_ir_names_nowhere_a_value() {
+        // `Emitter` keys its parameter, and the erased type passes `X`
+        // to it: the IR alone has `X` a value, as the stated walk does.
+        let emitter = "class Emitter<T: Rec> { on<K in keyof T>(k: K); }";
+        let passed = ErasedName::Type(crate::text::parse_type("Emitter<X>").unwrap());
+        let class = format!("{REC}\n{emitter}\nclass Sock<X: Rec> {{ m(); }}\nget s(): Sock<M>;");
+        let r = erasing(&class, &[erased(Some("Sock"), VALUE, passed.clone())]);
+        assert_eq!(r.bits(&at("M")), KEYED | VALUE);
+        let alias = format!("{REC}\n{emitter}\ntype L<X: Rec> = fn(Ev);\nget l(): L<M>;");
+        let r = erasing(&alias, &[erased(Some("L"), VALUE, passed.clone())]);
+        assert_eq!(r.bits(&at("M")), KEYED | VALUE);
+        // One the IR names is as it names it, and as the type does.
+        let named = format!(
+            "{REC}\n{emitter}\nclass Sock<X: Rec> {{ at<K in keyof X>(k: K); }}\nget s(): Sock<M>;"
+        );
+        let r = erasing(&named, &[erased(Some("Sock"), VALUE, passed)]);
+        assert_eq!(r.bits(&at("M")), KEYED);
     }
 
     #[test]

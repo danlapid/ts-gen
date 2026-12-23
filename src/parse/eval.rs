@@ -106,7 +106,16 @@ pub(crate) fn evaluate_types(gctx: &mut GlobalContext, module: &mut Module) {
         .collect();
 
     let diag = std::mem::take(&mut gctx.diagnostics);
-    let (rewritten, synths, diag, projections, keyed, unstated) = {
+    // Each scope's notes, its own and those of the scopes within it.
+    let mut noted: HashMap<ScopeId, Vec<usize>> = HashMap::new();
+    for (i, (scope, _)) in gctx.scopes.unstated().iter().enumerate() {
+        let mut at = Some(*scope);
+        while let Some(within) = at {
+            noted.entry(within).or_default().push(i);
+            at = gctx.scopes.get(within).parent;
+        }
+    }
+    let (rewritten, synths, diag, projections, keyed, unstated, held) = {
         let mut eval = Eval {
             gctx,
             params_of,
@@ -127,6 +136,9 @@ pub(crate) fn evaluate_types(gctx: &mut GlobalContext, module: &mut Module) {
             said: None,
             keyed: Vec::new(),
             unstated: Vec::new(),
+            noted,
+            held: Vec::new(),
+            holds: HashSet::new(),
         };
         let mut rewritten = Vec::new();
         for id in ids {
@@ -158,10 +170,14 @@ pub(crate) fn evaluate_types(gctx: &mut GlobalContext, module: &mut Module) {
             eval.projections,
             eval.keyed,
             eval.unstated,
+            eval.held,
         )
     };
     for (scope, ty) in unstated {
         gctx.scopes.note_unstated(scope, [ty]);
+    }
+    for (scope, held, ty) in held {
+        gctx.scopes.note_held(scope, held, [ty]);
     }
     for ((scope, position), ty) in keyed {
         gctx.scopes.note_keyed(scope, position, ty);
@@ -410,6 +426,14 @@ struct Eval<'g> {
     /// The types read as less than they say, or as nothing, each by the
     /// scope it is written in (`ScopeArena::unstated`).
     unstated: Vec<(ScopeId, TypeRef)>,
+    /// The notes of the parse by each scope they are written within.
+    noted: HashMap<ScopeId, Vec<usize>>,
+    /// The types read as less than they say that another scope than
+    /// their own reads, each with that scope after its own
+    /// (`ScopeArena::held`).
+    held: Vec<(ScopeId, ScopeId, TypeRef)>,
+    /// Each of them as it is spelled, which is held once.
+    holds: HashSet<(ScopeId, ScopeId, String)>,
 }
 
 const MAX_DEPTH: u32 = 64;
@@ -640,6 +664,51 @@ impl<'g> Eval<'g> {
         let approx = fallback(ty, &mut erased);
         self.unstated.extend(erased.into_iter().map(|t| (scope, t)));
         approx
+    }
+
+    /// Holds in `dest` what is noted of the types written within `block`,
+    /// which an evaluation into `dest` reads under `env`: what a member
+    /// or an alias's type reads less of, its copy does. The evaluation is
+    /// the same whatever is noted.
+    fn read_into(&mut self, block: ScopeId, env: &Env, dest: ScopeId) {
+        let gctx = self.gctx;
+        let Some(noted) = self.noted.get(&block) else {
+            return;
+        };
+        if gctx.scopes.chain(dest).contains(&block) {
+            return;
+        }
+        for at in noted.clone() {
+            let (scope, ty) = &gctx.scopes.unstated()[at];
+            self.hold(ty, *scope, env, dest, 0);
+        }
+    }
+
+    /// Holds `ty`, written in `scope`, in `dest`, and what each type
+    /// parameter it names is there: what `env` binds it to, or its bound,
+    /// as [`Eval::eval_reference`] reads one that is none of `dest`.
+    fn hold(&mut self, ty: &TypeRef, scope: ScopeId, env: &Env, dest: ScopeId, depth: u32) {
+        if depth > MAX_DEPTH || !self.holds.insert((scope, dest, format!("{ty:?}"))) {
+            return;
+        }
+        self.held.push((scope, dest, ty.clone()));
+        let mut names = Vec::new();
+        idents(ty, &mut names);
+        for name in names {
+            if let Some(bound) = env.get(&name) {
+                let (ty, scope, env) = (bound.ty.clone(), bound.scope, bound.env.clone());
+                self.hold(&ty, scope, &env, dest, depth + 1);
+                continue;
+            }
+            let Some(owner) = self.param_owner(scope, &name) else {
+                continue;
+            };
+            if self.param_owner(dest, &name) != Some(owner) {
+                if let Some(bound) = self.param_bound(owner, &name) {
+                    self.hold(&bound, owner, &Env::default(), dest, depth + 1);
+                }
+            }
+        }
     }
 
     /// Rewrite one type at a use site. The destination scope is the use
@@ -1400,6 +1469,7 @@ impl<'g> Eval<'g> {
             bound_env = bound_env.bind(p.name.clone(), arg, dest, Env::default());
         }
         let hint = instance_spelling(&to_pascal_case(&alias.name), &spelled, Some(self.taken()));
+        self.read_into(alias.body_scope, &bound_env, dest);
         self.eval(
             &alias.target,
             alias.body_scope,
@@ -1825,6 +1895,7 @@ impl<'g> Eval<'g> {
                 (None, None) => {}
             }
         }
+        self.read_into(body_scope, &bound_env, dest);
         let (members, extends): (&[Member], Vec<crate::ir::Heritage>) = match &*kind {
             TypeKind::Interface(i) => (&i.members, i.extends.clone()),
             TypeKind::Class(c) => (&c.members, c.extends.clone()),
@@ -2078,6 +2149,7 @@ impl<'g> Eval<'g> {
             };
             let inner = target
                 .and_then(|(t, at, env)| {
+                    self.read_into(at, &env, scope);
                     let t = self.eval(&t, at, &env, scope, "", place)?;
                     Some(self.kept(&t, scope, place, depth).unwrap_or(t))
                 })
@@ -2239,14 +2311,7 @@ impl<'g> Eval<'g> {
     /// The body scope declaring the type parameter `name` visible from
     /// `scope`, if a declared type doesn't shadow it first.
     fn param_owner(&self, scope: ScopeId, name: &str) -> Option<ScopeId> {
-        for s in self.gctx.scopes.chain(scope) {
-            match self.gctx.scopes.get(s).get_binding(name) {
-                Some(Binding::TypeParam) => return Some(s),
-                Some(Binding::Declared(_) | Binding::Erased(_)) => return None,
-                None => {}
-            }
-        }
-        None
+        self.gctx.scopes.param_owner(scope, name)
     }
 
     fn param_bound(&self, owner: ScopeId, name: &str) -> Option<TypeRef> {

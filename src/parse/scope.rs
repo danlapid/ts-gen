@@ -174,6 +174,10 @@ pub struct ScopeArena {
     /// scope of the declaration each is written in. The IR producer notes
     /// what they name ([`crate::lower`]).
     unstated: Vec<(ScopeId, crate::ir::TypeRef)>,
+    /// Those of them a scope reads from where they are written, each
+    /// with that scope after its own: an evaluation copies the members
+    /// of a declaration, or the type of an alias, to where it is used.
+    held: Vec<(ScopeId, ScopeId, crate::ir::TypeRef)>,
     /// The scope of each block of a class, an interface or an alias, with
     /// the scope it is declared in and its name there: a merged
     /// declaration has a block for each time it is written.
@@ -214,10 +218,15 @@ thread_local! {
 /// to by parsing both ways.
 #[doc(hidden)]
 pub fn without_unstated<R>(parse: impl FnOnce() -> R) -> R {
-    let before = UNNOTED.with(|unnoted| unnoted.replace(true));
-    let parsed = parse();
-    UNNOTED.with(|unnoted| unnoted.set(before));
-    parsed
+    /// Notes again as before, where `parse` panics too.
+    struct Noting(bool);
+    impl Drop for Noting {
+        fn drop(&mut self) {
+            UNNOTED.with(|unnoted| unnoted.set(self.0));
+        }
+    }
+    let _noting = Noting(UNNOTED.with(|unnoted| unnoted.replace(true)));
+    parse()
 }
 
 impl ScopeArena {
@@ -229,6 +238,7 @@ impl ScopeArena {
             nullish: Default::default(),
             symbol_members: HashMap::new(),
             unstated: Vec::new(),
+            held: Vec::new(),
             blocks: HashMap::new(),
             key_params: HashMap::new(),
             keyed: HashMap::new(),
@@ -429,6 +439,38 @@ impl ScopeArena {
         }
         let types = types.into_iter().filter(crate::ir::TypeRef::names);
         self.unstated.extend(types.map(|t| (scope, t)));
+    }
+
+    /// Notes `types`, written in `scope`, as read as less than they say
+    /// in `held` too, which reads them from there: each names what it
+    /// does in `scope`, and a type parameter where it is one of `held`.
+    pub(crate) fn note_held(
+        &mut self,
+        scope: ScopeId,
+        held: ScopeId,
+        types: impl IntoIterator<Item = crate::ir::TypeRef>,
+    ) {
+        if self.notes_nothing() {
+            return;
+        }
+        let types = types.into_iter().filter(crate::ir::TypeRef::names);
+        self.held.extend(types.map(|t| (scope, held, t)));
+    }
+
+    pub(crate) fn held(&self) -> &[(ScopeId, ScopeId, crate::ir::TypeRef)] {
+        &self.held
+    }
+
+    /// The scope whose type parameter `name` is in `scope`.
+    pub(crate) fn param_owner(&self, scope: ScopeId, name: &str) -> Option<ScopeId> {
+        for s in self.chain(scope) {
+            match self.get(s).get_binding(name) {
+                Some(Binding::TypeParam) => return Some(s),
+                Some(Binding::Declared(_) | Binding::Erased(_)) => return None,
+                None => {}
+            }
+        }
+        None
     }
 
     /// Notes `block` as the scope of a block of the declaration `name`
@@ -708,6 +750,20 @@ pub struct PendingImport {
 mod tests {
     use super::*;
     use crate::context::GlobalContext;
+
+    #[test]
+    fn a_parse_that_panics_with_nothing_noted_leaves_notes_noted() {
+        let arena = ScopeArena::new();
+        let unwound = std::panic::catch_unwind(|| without_unstated(|| panic!("parse")));
+        assert!(unwound.is_err());
+        assert!(!arena.notes_nothing());
+        // One inside another notes nothing until the outer is done.
+        without_unstated(|| {
+            without_unstated(|| assert!(arena.notes_nothing()));
+            assert!(arena.notes_nothing());
+        });
+        assert!(!arena.notes_nothing());
+    }
 
     fn make_iface_decl(name: &str, scope: ScopeId) -> crate::ir::TypeDeclaration {
         crate::ir::TypeDeclaration {

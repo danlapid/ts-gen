@@ -967,6 +967,8 @@ mod front {
         ": Km",
         ": Ki",
         ": Ks",
+        "<T extends Record<string, any>> {",
+        "<X extends Record<string, any>> {",
     ];
 
     fn texts(target: For, write: fn(&mut Source, For) -> String) -> Vec<String> {
@@ -1147,9 +1149,12 @@ mod front {
     /// method under a `@tw-abi` and a `@tw-nullish`, two conditionals
     /// and two `this` parameters in the arms of one union, a construct
     /// and a call signature in a second block of their interface, and a
-    /// `this` parameter in an alias's union. Each is with how many maps
-    /// it names.
-    const ERASED: [(&str, usize); 25] = [
+    /// `this` parameter in an alias's union; then a class's type
+    /// parameter that a `this` parameter alone names, one that is an arm
+    /// of a union, a constructor type that a utility type copies from
+    /// an interface keyed alone, and a type predicate in a generic
+    /// alias's object type. Each is with how many maps it names.
+    const ERASED: [(&str, usize); 29] = [
         ("(x: unknown): x is Km;", 1),
         ("(this: Km): void;", 1),
         ("(cb: (this: Km) => void): void;", 1),
@@ -1181,6 +1186,10 @@ mod front {
         (" { new (x: Km): Kf }", 1),
         (" { (x: Km): void; q", 1),
         (" = string | ((this: Km, ev: ", 1),
+        ("(this: Ke<X>): void; }", 1),
+        ("(next: T | ((prev: T) => T)): void; }", 1),
+        (": new () => Km; q", 1),
+        (": (x: unknown) => x is T; q", 1),
     ];
 
     /// `text` without the number each of its names ends in.

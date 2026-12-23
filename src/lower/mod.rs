@@ -368,22 +368,42 @@ fn settle_heritage(ir: &mut abi::Ir, libs: &[abi::Ir]) -> Vec<String> {
 
 /// What each declaration of `ir` names where a value is typed, by where
 /// it is (nowhere for a function, a variable and a constant): each
-/// declaration of `ir` its types state but as the map of an index. A pass
-/// over the IR that leaves one out leaves its declaration with that value
-/// still ([`Lowerer::unstated`]).
-fn value_names(ir: &abi::Ir, libs: &[abi::Ir]) -> HashSet<(Option<Location>, Location)> {
+/// declaration of `ir` and each type parameter of the holder its types
+/// state but as the map of an index. A pass over the IR that leaves one
+/// out leaves its declaration with that value still
+/// ([`Lowerer::unstated`]).
+fn value_names(ir: &abi::Ir, libs: &[abi::Ir]) -> HashSet<(Option<Location>, types::Unnamed)> {
+    use types::Unnamed;
     struct Names<'s, 'a> {
         symbols: &'s Symbols<'a>,
-        out: HashSet<(Option<Location>, Location)>,
+        /// The type parameters of the holder that no signature inside
+        /// it declares again.
+        params: Vec<&'a str>,
+        out: HashSet<(Option<Location>, Unnamed)>,
     }
     impl<'a> Names<'_, 'a> {
         fn path(&mut self, path: &abi::Path, holder: &Option<Location>, cx: &Context<'a>) {
+            if let ([name], abi::Base::Lexical) = (path.segments.as_slice(), &path.base) {
+                if self.params.contains(&name.as_str()) {
+                    let param = Unnamed::Param(name.clone());
+                    self.out.insert((holder.clone(), param));
+                    return;
+                }
+            }
             if self.symbols.lib_of(path, cx).is_some() {
                 return;
             }
             if let Some((named, _)) = self.symbols.resolve_decl(path, cx) {
-                self.out.insert((holder.clone(), named));
+                self.out.insert((holder.clone(), Unnamed::Decl(named)));
             }
+        }
+
+        /// What `named` does with the type parameters `ps` of the holder
+        /// in scope.
+        fn within(&mut self, ps: &'a [abi::TypeParam], named: impl FnOnce(&mut Self)) {
+            self.params = ps.iter().map(|p| p.name.as_str()).collect();
+            named(self);
+            self.params.clear();
         }
 
         fn ty(&mut self, t: &abi::Type, holder: &Option<Location>, cx: &Context<'a>) {
@@ -432,10 +452,14 @@ fn value_names(ir: &abi::Ir, libs: &[abi::Ir]) -> HashSet<(Option<Location>, Loc
 
         fn member(&mut self, m: &'a abi::Member, holder: &Option<Location>, cx: &Context<'a>) {
             let cx = cx.with_tparams(&m.tparams);
+            let outer = self.params.clone();
+            self.params
+                .retain(|name| m.tparams.iter().all(|p| p.name != *name));
             self.tparams(&m.tparams, holder, &cx);
             m.params.iter().for_each(|p| self.ty(&p.ty, holder, &cx));
             self.ty(&m.result, holder, &cx);
             m.throws.iter().for_each(|e| self.path(e, holder, &cx));
+            self.params = outer;
         }
 
         fn items(&mut self, items: &'a [abi::Decl], cx: &Context<'a>) {
@@ -466,8 +490,10 @@ fn value_names(ir: &abi::Ir, libs: &[abi::Ir]) -> HashSet<(Option<Location>, Loc
                     abi::Decl::Member(m) => self.member(m, &None, cx),
                     abi::Decl::Alias(a) => {
                         let cx = cx.with_tparams(&a.tparams);
-                        self.tparams(&a.tparams, &holder, &cx);
-                        self.ty(&a.ty, &holder, &cx);
+                        self.within(&a.tparams, |names| {
+                            names.tparams(&a.tparams, &holder, &cx);
+                            names.ty(&a.ty, &holder, &cx);
+                        });
                     }
                     abi::Decl::Enum(e) => {
                         e.extends.iter().for_each(|p| self.path(p, &holder, cx));
@@ -477,14 +503,18 @@ fn value_names(ir: &abi::Ir, libs: &[abi::Ir]) -> HashSet<(Option<Location>, Loc
                     }
                     abi::Decl::Class(c) => {
                         let cx = cx.with_class(c);
-                        self.tparams(&c.tparams, &holder, &cx);
-                        let parents = c.extends.iter().chain(&c.implements);
-                        parents.for_each(|p| self.named(p, &holder, &cx));
-                        for (element, t) in c.assoc.iter().flat_map(|a| &a.rows) {
-                            self.ty(element, &holder, &cx);
-                            self.ty(t, &holder, &cx);
-                        }
-                        c.members.iter().for_each(|m| self.member(m, &holder, &cx));
+                        self.within(&c.tparams, |names| {
+                            names.tparams(&c.tparams, &holder, &cx);
+                            let parents = c.extends.iter().chain(&c.implements);
+                            parents.for_each(|p| names.named(p, &holder, &cx));
+                            for (element, t) in c.assoc.iter().flat_map(|a| &a.rows) {
+                                names.ty(element, &holder, &cx);
+                                names.ty(t, &holder, &cx);
+                            }
+                            for m in &c.members {
+                                names.member(m, &holder, &cx);
+                            }
+                        });
                     }
                 }
             }
@@ -493,6 +523,7 @@ fn value_names(ir: &abi::Ir, libs: &[abi::Ir]) -> HashSet<(Option<Location>, Loc
     let libs: Vec<&abi::Ir> = libs.iter().collect();
     let mut names = Names {
         symbols: &Symbols::with_libs(ir, &libs),
+        params: Vec::new(),
         out: HashSet::new(),
     };
     names.items(&ir.items, &Context::default());
@@ -641,11 +672,7 @@ fn settle_reach(
                                 ),
                             });
                         }
-                        c.type_level = true;
-                        c.members.retain(reach::is_property);
-                        c.assoc.clear();
-                        let test = |e: &abi::JsEntry| matches!(e, abi::JsEntry::Instance(_));
-                        c.meta.attrs.js.retain(|e| !test(e));
+                        reach::as_map(c);
                     }
                     at.path.pop();
                 }
@@ -2148,12 +2175,19 @@ impl<'a> Lowerer<'a> {
         let roots: Vec<String> = lib_roots.chain(&self.opts.roots).cloned().collect();
         self.unstated_by_parse();
         // What a pass above left out of a declaration is a value of it
-        // still: a parent, the arms of a union that makes no enum.
+        // still: a parent, the arms of a union that makes no enum, a
+        // type parameter an arm of one that does reads as `Any`.
         let left = value_names(&ir, &self.opts.with);
         let mut left: Vec<_> = stated.difference(&left).cloned().collect();
         let key = |l: &Location| (l.module.clone(), l.path.clone());
-        left.sort_by_key(|(holder, named)| (holder.as_ref().map(key), key(named)));
-        for (holder, named) in left {
+        left.sort_by_key(|(holder, named)| {
+            let named = match named {
+                types::Unnamed::Decl(l) => key(l),
+                _ => (None, vec![format!("{named:?}")]),
+            };
+            (holder.as_ref().map(key), named)
+        });
+        for (holder, names) in left {
             use ts_gen_abi::reach::{PROPS, VALUE};
             // Not where the holder is keyed alone, which reads no type
             // of it.
@@ -2161,7 +2195,7 @@ impl<'a> Lowerer<'a> {
                 holder,
                 when: VALUE | PROPS,
                 how: VALUE,
-                names: types::Unnamed::Decl(named),
+                names,
             });
         }
         let (maps, lost) = settle_reach(&mut ir, &self.opts.with, &roots, &self.unstated);

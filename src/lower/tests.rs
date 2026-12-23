@@ -11354,3 +11354,191 @@ fn an_argument_of_an_erased_generic_is_named_as_its_parameter_is() {
         emitter("")
     )));
 }
+
+/// A type parameter of the holder that only an erased type names, as the
+/// argument of a generic that keys it, is a value still: the IR alone has
+/// it named by nothing, and what is erased only adds to that.
+#[test]
+fn an_erased_generic_leaves_a_parameter_nothing_else_names_a_value() {
+    let emitter = |bound: &str| {
+        format!(
+            "interface Ev {{ type: string }} interface Bound {{ a: Ev }}
+             declare class Emitter<T extends {bound}> {{
+               on<K extends keyof T>(type: K, listener: (ev: T[K]) => void): void;
+             }}"
+        )
+    };
+    let record = "Record<string, Ev>";
+    for (bound, holder) in [
+        (record, "declare class Sock<X extends Record<string, Ev>> { m(this: Emitter<X>): void }"),
+        (record, "declare class Sock<X extends Record<string, Ev>> { m(x: unknown): x is Emitter<X> }"),
+        (record, "declare class Sock<X extends Record<string, Ev>> { m(cb: (this: Emitter<X>) => void): void }"),
+        (record, "interface Sock<X extends Record<string, Ev>> { m(this: Emitter<X>): void }"),
+        ("Bound", "declare class Sock<X extends Bound> { m(this: Emitter<X>): void }"),
+    ] {
+        // `ir` holds what is lowered to the validator, by which the
+        // bound of `X` is a value's.
+        let text = ir(&format!("{}\n{holder}", emitter(bound)));
+        assert!(text.contains("\ninterface Bound {"), "{text}");
+    }
+    // What is passed for it is a value with it.
+    for used in [
+        "declare class Sock<X extends Record<string, Ev>> { m(this: Emitter<X>): void }
+         declare const s: Sock<SockMap>;",
+        "type Listener<M extends Record<string, Ev>> = (this: Emitter<M>, ev: Ev) => void;
+         declare class Sock extends Emitter<SockMap> { add(l: Listener<SockMap>): void }",
+        "interface Plugin<M extends Record<string, Ev>> { install(this: Emitter<M>): void }
+         declare class Sock extends Emitter<SockMap> { use(p: Plugin<SockMap>): void }",
+    ] {
+        let text = ir(&format!(
+            "{}\ninterface SockMap {{ open: Ev }}\n{used}",
+            emitter(record)
+        ));
+        assert!(text.contains("\ninterface SockMap {"), "{text}");
+    }
+}
+
+/// An arm of a union that is a type parameter reads as `Any` in the enum,
+/// so the parameter is a value there, as where it is written alone: what
+/// a state holder takes is its state or a function of it.
+#[test]
+fn a_type_parameter_a_union_arm_reads_less_of_is_a_value() {
+    let whole = |holder: &str, held: &str| {
+        let text = ir(&format!(
+            "interface Ev {{ type: string }}
+             interface Settings {{ depth: number; label: string }}
+             {holder}\n{held}"
+        ));
+        let whole = text.contains("\ninterface Settings {");
+        assert!(
+            whole || text.contains("\ntype interface Settings {"),
+            "{text}"
+        );
+        whole
+    };
+    let store = |kind: &str, next: &str| {
+        format!(
+            "{kind} Store<T extends Record<string, unknown>> {{
+               get<K extends keyof T>(key: K): T[K];
+               set(next: {next}): void;
+             }}"
+        )
+    };
+    let value = "declare const settings: Store<Settings>;";
+    for next in [
+        "T | ((prev: T) => T)",
+        "T | string",
+        "T | Ev",
+        "T | T[]",
+        "Promise<T> | T",
+    ] {
+        for kind in ["declare class", "interface"] {
+            assert!(whole(&store(kind, next), value), "{kind}: {next}");
+        }
+        let heir = "declare class Mine extends Store<Settings> {}";
+        assert!(whole(&store("declare class", next), heir), "{next}");
+    }
+    // One an arm doesn't lose is as it is named.
+    for next in ["T[K] | null", "string | undefined"] {
+        let next = next.replace("T[K]", "T[keyof T]");
+        assert!(!whole(&store("declare class", &next), value), "{next}");
+    }
+    assert!(whole(&store("declare class", "T | null"), value));
+}
+
+/// What the parse read less of in a declaration is read less of in each
+/// place the evaluator copies its members to or instantiates its type
+/// at, whose holder may be reached where the declaration isn't.
+#[test]
+fn what_a_declaration_reads_less_of_is_so_where_it_is_copied_to() {
+    // The members of an interface that is keyed alone.
+    let keyed = |make: &str, copy: &str| {
+        format!(
+            "interface I {{ make: {make}; b: string }}
+             declare function kk<K extends keyof I>(k: K): void;
+             {copy}"
+        )
+    };
+    let copies = [
+        "declare function f(): Pick<I, \"make\">;",
+        "declare function f(x: Partial<I>): void;",
+        "declare function f(): I[\"make\"];",
+        "declare function f(): Readonly<I>;",
+        "declare function f(): Omit<I, \"b\">;",
+        "interface J extends Partial<I> {} declare const j: J;",
+    ];
+    for copy in copies {
+        assert!(whole_beside_std(&keyed("new () => M", copy)), "{copy}");
+    }
+    for make in ["(this: M) => void", "(x: unknown) => x is M"] {
+        assert!(whole_beside_std(&keyed(make, copies[0])), "{make}");
+    }
+    // A copy of what names nothing less leaves the map one.
+    assert!(!whole_beside_std(&keyed("new () => E", copies[0])));
+    // The type of a generic alias at its arguments.
+    let object = "{ test: (x: unknown) => x is T; n: number }";
+    for of in ["{} | null", "{}[]", "Promise<{}>", "{} | string"] {
+        let of = of.replace("{}", object);
+        let alias = format!("type O<T> = {of}; declare class D {{ p: O<M> }}");
+        assert!(whole_beside_std(&alias), "{alias}");
+    }
+    assert!(whole_beside_std(
+        "type H<T> = { [K in keyof T]: (this: T, ev: T[K]) => void };
+         declare function on(h: H<M>): void;"
+    ));
+    // Through an alias that passes its parameter on.
+    assert!(whole_beside_std(&format!(
+        "type O<T> = {object} | null; type P<U> = O<U> | string;
+         declare class D {{ p: P<M> }}"
+    )));
+    assert!(!whole_beside_std(
+        "type O<T> = { n: number } | null; declare class D { p: O<M> }"
+    ));
+    // An argument that is the reader's type parameter is a value of it,
+    // for what the reader is given.
+    assert!(whole_beside_std(&format!(
+        "type O<T> = {object} | null; declare class D<X> {{ p: O<X> }}
+         declare const d: D<M>;"
+    )));
+    // Each place that reads the copy holds what it reads less of: the
+    // first here is of an interface that is keyed alone.
+    assert!(whole_beside_std(&keyed(
+        "new () => M",
+        "interface J { x: Pick<I, \"make\"> }
+         declare function kj<K extends keyof J>(k: K): void;
+         declare function f(): Pick<I, \"make\">;"
+    )));
+    assert!(!whole_beside_std(&keyed(
+        "new () => M",
+        "interface J { x: Pick<I, \"make\"> }
+         declare function kj<K extends keyof J>(k: K): void;"
+    )));
+}
+
+/// The `as` clause of a mapped type is written in it as its keys and its
+/// values are, and the whole reads as an untyped value.
+#[test]
+fn the_as_clause_of_a_mapped_type_names_a_value() {
+    assert!(whole_beside_std(
+        "declare function f(): { [K in \"a\" as M extends object ? K : never]: string };"
+    ));
+}
+
+/// A function type's bounds are converted once, however deep one is
+/// written in its own: twice each would double with every level.
+#[test]
+fn a_function_type_in_its_own_bound_is_read_once() {
+    let mut written = "M".to_string();
+    for _ in 0..48 {
+        written = format!("<T extends {written}>(x: T) => void");
+    }
+    let started = std::time::Instant::now();
+    assert!(whole_beside_std(&format!(
+        "declare function f(x: {written}): void;"
+    )));
+    assert!(whole_beside_std(&format!(
+        "declare class C {{ m{}: void; }}",
+        written.strip_suffix(" => void").unwrap()
+    )));
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+}

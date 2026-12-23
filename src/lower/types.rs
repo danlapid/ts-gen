@@ -117,12 +117,13 @@ pub(crate) struct Noted {
     pub block: Option<TypeId>,
 }
 
-/// Each type the parse noted, with the declaration it is written in.
+/// Each type the parse noted, with the declaration it is written in, or
+/// that of the scope it is read from.
 pub(crate) fn noted(gctx: &GlobalContext) -> Vec<Noted> {
     let scopes = &gctx.scopes;
-    let note = |(scope, ty): &(ScopeId, TypeRef)| {
+    let note = |scope: &ScopeId, held: &ScopeId, ty: &TypeRef| {
         let (mut own, mut block, mut in_block) = (Vec::new(), None, false);
-        let mut at = Some(*scope);
+        let mut at = Some(*held);
         // Up to the block it is in, or else to a scope declarations are
         // made in.
         while let Some(here) = at {
@@ -137,6 +138,19 @@ pub(crate) fn noted(gctx: &GlobalContext) -> Vec<Noted> {
             own.extend(scopes.get(here).type_params().cloned());
             at = scopes.get(here).parent;
         }
+        // Read from elsewhere, it names a type parameter where that is
+        // one of the scope that reads it.
+        if scope != held {
+            own.clear();
+            crate::parse::eval::references(ty, &mut |segments, _| {
+                if let [name] = segments {
+                    let owner = scopes.param_owner(*scope, name);
+                    if owner.is_some() && owner != scopes.param_owner(*held, name) {
+                        own.push(name.clone());
+                    }
+                }
+            });
+        }
         Noted {
             scope: *scope,
             ty: ty.clone(),
@@ -145,7 +159,15 @@ pub(crate) fn noted(gctx: &GlobalContext) -> Vec<Noted> {
             block,
         }
     };
-    scopes.unstated().iter().map(note).collect()
+    let written = scopes
+        .unstated()
+        .iter()
+        .map(|(scope, ty)| note(scope, scope, ty));
+    let read = scopes
+        .held()
+        .iter()
+        .map(|(scope, held, ty)| note(scope, held, ty));
+    written.chain(read).collect()
 }
 
 /// What a use is of the declaration holding it.

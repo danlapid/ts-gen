@@ -4008,8 +4008,8 @@ all the same.
 
 So wherever a type is read as less than it is written, the declarations
 it names are noted, as they resolve in the scope the type is written in:
-through an alias, a namespace and the arguments an alias is read at, and
-past a type parameter of the name. Each is a value **edge** from the
+through an alias and a namespace, and past a type parameter of the name.
+Each is a value **edge** from the
 declaration the type is a type of, a class, an interface, an enum or an
 alias, followed as that declaration is reached. A type of a function, a
 variable or a constant is followed from the start: they exist at
@@ -4033,7 +4033,7 @@ named it.
 
 | read as less | what is noted |
 |---|---|
-| a type with no IR type (`Any`): a conditional, a mapped type with `as`, an `infer`, a `typeof` or an `import()` with arguments, a constructor type, an intersection read as one part | every type written in it, the bound of an `infer` and the bounds and defaults of a constructor type's type parameters among them |
+| a type with no IR type (`Any`): a conditional, a mapped type with `as`, an `infer`, a `typeof` or an `import()` with arguments, a constructor type, an intersection read as one part | every type written in it, the `as` clause of a mapped type, the bound of an `infer` and the bounds and defaults of a constructor type's type parameters among them |
 | a `this` parameter, of a function, a method, a function type or a call signature, and a type predicate | its type |
 | the type parameters of a function type and of a method of an inline object type, which a `fn` has none of, and those of a construct signature that are its class's | their bounds and defaults |
 | `keyof`, an index or a mapped type the producer can't evaluate | what it is written over |
@@ -4041,7 +4041,7 @@ named it.
 | an argument of an alias whose type names that parameter nowhere (a brand), of a recursive alias, of a name that is no type | the argument |
 | an argument a lib's declaration doesn't take, and those of a lib type that reads as `Any` | the argument |
 | a parent that lowers to no parent (`extends Array<M>`), a second class, a parent of a function type, what a class `implements`, a utility type that can't be evaluated (`extends Omit<M[], "length">`) or whose methods are dropped (`extends Partial<M>`, of an `M` with one) | the parent |
-| a parent, or an arm of a union, that a later pass over the IR leaves out (an interface a class has no member of, a union that makes no enum) | what the declaration named before the pass and doesn't after |
+| a parent, or an arm of a union, that a later pass over the IR leaves out (an interface a class has no member of, a union that makes no enum), and an arm that reads as `Any` in the enum a union makes (`next: T \| ((prev: T) => T)`) | what the declaration named before the pass and doesn't after: a declaration, or a type parameter of its own |
 | a member with a computed key, a call signature, a construct signature of an interface no `var` constructs with, in any block of a merged declaration and on the static side of a class, and an inline object type with more than properties | its parameters' types and its own, its `this` and the bounds and defaults of its type parameters |
 | an index signature keyed by neither string nor number, construct signatures that return no class or interface | its types |
 
@@ -4060,7 +4060,19 @@ named it.
   IR's own type would be, each argument as the generic names its
   parameter: `listener: (this: Emitter<M>, ev: M[K]) => void` in
   `Emitter<M>`, and `class Sock implements Emitter<SockMap>`, leave
-  `SockMap` the map that `extends Emitter<SockMap>` does.
+  `SockMap` the map that `extends Emitter<SockMap>` does. A type
+  parameter of the declaration that nothing the IR states names is a
+  value first, as the IR alone has it, and what the note names it as is
+  added: `class Sock<X> { m(this: Emitter<X>): void }` has `X` a value,
+  though `Emitter` keys it.
+* What a declaration reads as less is read as less wherever its type is
+  read from it: the members a utility type or an index copies (`Pick<I,
+  "make">`, `Partial<I>`, `I["make"]`, `extends Partial<I>`), and the
+  type of a generic alias at its arguments (`type O<T> = { test: (x:
+  unknown) => x is T } | null`, read at `O<M>`). The note is the
+  reader's too, with each type parameter as what the reader gives it,
+  so a copy of `make: new () => M` out of an `I` that is keyed alone
+  leaves `M` a value of whatever holds the copy.
 * An edge is followed as its declaration is reached: a member's where it
   is a value, a property's and what a pass left out where an index reads
   the declaration too, a parent's however it is reached. What an

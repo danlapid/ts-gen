@@ -470,7 +470,7 @@ pub fn reordered(src: &mut Source, target: For) -> Reordered {
         g.push(d);
     }
     let to = g.keyed(g.seen(0, [0; 3]), g.items.len());
-    g.erased(0, to, 0);
+    g.erased(0, to, 0, true);
     let reversed = g.reversed();
     let whole = std::mem::take(&mut g.whole);
     Reordered {
@@ -500,7 +500,7 @@ pub fn featured(src: &mut Source, target: For) -> String {
         g.push(d);
     }
     let to = g.keyed(g.seen(0, [0; 3]), g.items.len());
-    g.erased(0, to, 0);
+    g.erased(0, to, 0, true);
     g.finish()
 }
 
@@ -541,13 +541,13 @@ pub fn grown(src: &mut Source, target: For, extend: bool) -> (String, String) {
         // names a map and a class of the first, and the second any: a
         // map that was one alone is a value for it, which adds names and
         // takes none. What the second keys is what the keyed shapes of
-        // its part do.
+        // its part do, and it bounds a type parameter where they do.
         let (later, first) = (g.maps.split_off(maps), base);
         let classes = g.classes.split_off(seen.classes);
-        base = g.erased(0, base, 0);
+        base = g.erased(0, base, 0, true);
         g.maps.extend(later);
         g.classes.extend(classes);
-        g.erased(base, to + base - first, added.keyed[2]);
+        g.erased(base, to + base - first, added.keyed[2], added.bounded);
     }
     (g.text(base), g.text(g.items.len()))
 }
@@ -1765,7 +1765,7 @@ impl Dts<'_, '_> {
 
 /// How many erased shapes there are, one for each place the IR states
 /// less than is written, and how many of them there were at first.
-const ERASED: usize = 25;
+const ERASED: usize = 29;
 const FIRST: usize = 16;
 
 /// The erased shapes (LOWERING.md, "What the IR doesn't state"): a
@@ -1776,9 +1776,10 @@ const FIRST: usize = 16;
 impl Dts<'_, '_> {
     /// Up to two erased shapes, each of a map declared for a keyed
     /// shape, and each of its declarations put somewhere among those of
-    /// `from..to`. One that keys a map keys one from `keyed` on. Gives
-    /// `to`, past what was put.
-    fn erased(&mut self, from: usize, mut to: usize, keyed: usize) -> usize {
+    /// `from..to`. One that keys a map keys one from `keyed` on, and a
+    /// generic's type parameter has a bound at times where `bounded`.
+    /// Gives `to`, past what was put.
+    fn erased(&mut self, from: usize, mut to: usize, keyed: usize, bounded: bool) -> usize {
         for _ in 0..self.src.count(2) {
             if self.maps.is_empty() {
                 break;
@@ -1794,7 +1795,7 @@ impl Dts<'_, '_> {
                 true => draw % FIRST,
                 false => FIRST + (draw - kept) % (ERASED - FIRST),
             };
-            self.erasure(shape, &map, keyed, &mut out);
+            self.erasure(shape, &map, keyed, bounded, &mut out);
             for decl in out {
                 let at = to - self.src.below(to - from + 1);
                 self.items.insert(at, decl);
@@ -1818,9 +1819,22 @@ impl Dts<'_, '_> {
     }
 
     /// The erased shape `shape` of `map`: what names it, and what that
-    /// is written with. One that keys a map keys one from `keyed` on.
-    fn erasure(&mut self, shape: usize, map: &Keyed, keyed: usize, out: &mut Vec<String>) {
+    /// is written with. One that keys a map keys one from `keyed` on, and
+    /// a generic that keys its type parameter bounds it at times where
+    /// `bounded`: with no bound the producer reads no key.
+    fn erasure(
+        &mut self,
+        shape: usize,
+        map: &Keyed,
+        keyed: usize,
+        bounded: bool,
+        out: &mut Vec<String>,
+    ) {
         let m = &map.ty;
+        let bound = |g: &mut Self| match bounded && g.src.flip() {
+            true => " extends Record<string, any>",
+            false => "",
+        };
         let conditional = format!("{m} extends object ? {m} : never");
         // A second map, another where there is one, named as the first
         // is.
@@ -1978,10 +1992,67 @@ impl Dts<'_, '_> {
             }
             // An alias nothing names, of a union the IR declares an enum
             // for, with a `this` parameter in an arm.
-            _ => {
+            24 => {
                 let (alias, event) = (self.fresh("Kl"), self.event());
                 out.push(format!(
                     "type {alias} = string | ((this: {m}, ev: {event}) => void);"
+                ));
+                return;
+            }
+            // A class's type parameter that a `this` parameter alone
+            // names, as the argument of a generic that keys its own:
+            // nothing the IR states names it, so its argument is a value.
+            25 => {
+                let (keyed, class) = (self.fresh("Ke"), self.fresh("Ke"));
+                let (key, method) = (self.member("q"), self.member("n"));
+                let (variable, bound) = (self.member("w"), bound(self));
+                out.push(format!(
+                    "declare class {keyed}<T{bound}> {{ {key}<K extends keyof T>(k: K): void; }}"
+                ));
+                out.push(format!(
+                    "declare class {class}<X{bound}> {{ {method}(this: {keyed}<X>): void; }}"
+                ));
+                out.push(format!("declare const {variable}: {class}<{m}>;"));
+                return;
+            }
+            // A union's arm that is its class's type parameter, which
+            // the enum the union declares reads as `Any`, beside a
+            // method that keys the parameter.
+            26 => {
+                let (class, key) = (self.fresh("Ke"), self.member("q"));
+                let (method, variable) = (self.member("r"), self.member("w"));
+                let bound = bound(self);
+                out.push(format!(
+                    "declare class {class}<T{bound}> {{ {key}<K extends keyof T>(k: K): void; \
+                     {method}(next: T | ((prev: T) => T)): void; }}"
+                ));
+                out.push(format!("declare const {variable}: {class}<{m}>;"));
+                return;
+            }
+            // A property of an interface that is keyed alone, which a
+            // utility type copies: a constructor type, with no IR type.
+            27 => {
+                let (keyed, own) = (self.fresh("Kl"), self.member("p"));
+                let (other, key) = (self.member("q"), self.member("h"));
+                out.push(format!(
+                    "interface {keyed} {{ {own}: new () => {m}; {other}: string }}"
+                ));
+                out.push(format!(
+                    "declare function {key}<K extends keyof {keyed}>(k: K): void;"
+                ));
+                format!("(): Pick<{keyed}, \"{own}\">")
+            }
+            // A generic alias, which is read at each use: an object type
+            // beside `null`, with a type predicate over its parameter.
+            _ => {
+                let (alias, own) = (self.fresh("Ku"), self.member("p"));
+                let (other, class) = (self.member("q"), self.fresh("Ke"));
+                let property = self.member("r");
+                out.push(format!(
+                    "type {alias}<T> = {{ {own}: (x: unknown) => x is T; {other}: number }} | null;"
+                ));
+                out.push(format!(
+                    "declare class {class} {{ {property}: {alias}<{m}>; }}"
                 ));
                 return;
             }

@@ -194,7 +194,11 @@ pub(crate) fn convert_ts_type_with_arena(
             // An `as` clause remaps keys, which evaluation doesn't follow.
             if mapped.name_type.is_some() {
                 diag.warn("Mapped types with an `as` clause are not supported, reading as an untyped value");
-                let written = [Some(&mapped.constraint), mapped.type_annotation.as_ref()];
+                let written = [
+                    Some(&mapped.constraint),
+                    mapped.name_type.as_ref(),
+                    mapped.type_annotation.as_ref(),
+                ];
                 let written = written.into_iter().flatten();
                 note(written, scope, scopes);
                 return TypeRef::Unresolved("mapped type".to_string());
@@ -890,9 +894,33 @@ fn function_sig(
     diag: &mut DiagnosticCollector,
     docs: Option<&DocComments<'_>>,
 ) -> crate::ir::FunctionSig {
-    let inner_scope = if type_parameters.is_some() {
+    // Where the signature's own type parameters are each one, for what
+    // it is read without: nothing binds them, so not their bounds either.
+    let mut own = scope;
+    let inner_scope = if let Some(decl) = type_parameters {
+        own = scopes.create_child(scope);
+        for p in &decl.params {
+            scopes.insert_type_param(own, p.name.to_string());
+        }
+        // The bounds are converted once, for what a parameter erases to
+        // and for the note: a function type in its own bound is read
+        // once for each time it is written.
+        let apart = scopes.create_child(own);
+        let mut bound = |t: &TSType<'_>| convert_ts_type_with_arena(t, apart, scopes, diag, None);
+        let mut type_params: Vec<crate::ir::TypeParam> = decl
+            .params
+            .iter()
+            .map(|p| crate::ir::TypeParam {
+                name: p.name.to_string(),
+                constraint: p.constraint.as_ref().map(&mut bound),
+                default: p.default.as_ref().map(&mut bound),
+            })
+            .collect();
+        let bounds = type_params.iter();
+        let bounds = bounds.flat_map(|p| p.constraint.iter().chain(&p.default));
+        let bounds: Vec<TypeRef> = bounds.cloned().collect();
+        scopes.note_unstated(own, bounds);
         let child = scopes.create_child(scope);
-        let mut type_params = convert_type_params(type_parameters, diag);
         scopes.bind_type_params(child, &mut type_params);
         child
     } else {
@@ -903,14 +931,7 @@ fn function_sig(
     let return_type = return_type.map_or(TypeRef::Any, |ann| {
         convert_ts_type_with_arena(&ann.type_annotation, inner_scope, scopes, diag, docs)
     });
-    note_signature(
-        type_parameters.map(|d| &**d),
-        this,
-        None,
-        None,
-        scope,
-        scopes,
-    );
+    note_signature(None, this, None, None, own, scopes);
 
     crate::ir::FunctionSig {
         params,
