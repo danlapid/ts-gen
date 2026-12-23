@@ -262,9 +262,11 @@ class Plug {
 
 onPlug<K in keyof PlugMap>(type: K) throws;
 
-type interface Record<V> {
+interface Record<V> {
   @js(index)
   at(key: str): V?;
+  @js(index)
+  setAt(key: str, value: V);
 }
 
 enum ListenOptionsKind {

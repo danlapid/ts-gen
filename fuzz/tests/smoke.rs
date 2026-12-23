@@ -1135,6 +1135,79 @@ mod front {
         assert_eq!(reached, MAPS);
     }
 
+    /// What marks each erased shape (LOWERING.md, "What the IR doesn't
+    /// state") in a text, without the numbers its names end in: a type
+    /// predicate, a `this` parameter of a function and of a function
+    /// type, a conditional, a constructor type, an intersection, a bound
+    /// that is an array and one that is a union, the object of an index,
+    /// the argument of an alias that is a conditional, a parent that is
+    /// an array, a type parameter's default, what a class implements, a
+    /// computed key, and a construct and a call signature.
+    const ERASED: [&str; 16] = [
+        "(x: unknown): x is Km;",
+        "(this: Km): void;",
+        "(cb: (this: Km) => void): void;",
+        "(): Km extends object ? Km : never;",
+        "(x: new () => Km): void;",
+        "<T>(x: T & Km): void;",
+        "<T extends Km[]>(x: T): void;",
+        "<T extends Km | undefined>(x: T): T;",
+        "(): [Km, string][0];",
+        "(): Ku<Km>;",
+        " extends Array<Km> {",
+        "<T = Km extends object ? Km : never> {",
+        " implements Km {",
+        " { [s]: Km; }",
+        " { new (): Km; }",
+        " { (x: Km): void; ",
+    ];
+
+    /// `text` without the number each of its names ends in.
+    fn unnumbered(text: &str) -> String {
+        let mut named = false;
+        let mut out = String::new();
+        for c in text.chars() {
+            let number = named && c.is_ascii_digit();
+            named = c.is_ascii_alphabetic() || number;
+            if !number {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The generator writes each erased shape, for each stage, and says
+    /// of each text which maps its shapes name, so `lower-total` has a
+    /// map to hold to an `interface` wherever one is written.
+    #[test]
+    fn maps_are_erased_each_way() {
+        for target in [For::Ir { strict: false }, For::Rust] {
+            let mut written = vec![0; ERASED.len()];
+            for seed in 0..2000 {
+                let bytes = seed_bytes(seed);
+                let dts::Reordered { text, whole, .. } =
+                    dts::reordered(&mut Source::new(&bytes), target);
+                let plain = unnumbered(&text);
+                let mut shapes = 0;
+                for (at, shape) in ERASED.iter().enumerate() {
+                    let found = plain.matches(shape).count();
+                    written[at] += found;
+                    shapes += found;
+                }
+                assert_eq!(shapes, whole.len(), "seed {seed}\n{text}");
+                for map in &whole {
+                    let declared = text.contains(&format!("interface {map} "))
+                        || text.contains(&format!("type {map} = "));
+                    assert!(declared, "seed {seed}: `{map}`\n{text}");
+                }
+            }
+            let unwritten = |at: &usize| written[*at] < 20;
+            let unwritten: Vec<usize> = (0..ERASED.len()).filter(unwritten).collect();
+            let unwritten: Vec<&str> = unwritten.into_iter().map(|at| ERASED[at]).collect();
+            assert_eq!(unwritten, [""; 0], "{written:?}");
+        }
+    }
+
     /// Most sibling members are written, for each stage: a gap leaves
     /// out the members it's about, and not the rest.
     #[test]

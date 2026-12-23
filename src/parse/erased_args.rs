@@ -229,6 +229,10 @@ impl Pass<'_> {
                     })
                     .collect(),
             ),
+            TypeRef::ReadAs { reads, held } => TypeRef::ReadAs {
+                reads: Box::new(sub(reads)),
+                held: held.clone(),
+            },
             // Leaves: nothing nested to visit.
             TypeRef::Reference { .. }
             | TypeRef::AbiScalar(_)
@@ -249,7 +253,7 @@ impl Pass<'_> {
             | TypeRef::NumberLiteral(..)
             | TypeRef::BooleanLiteral(_)
             | TypeRef::Never
-            | TypeRef::Unresolved(_) => ty.clone(),
+            | TypeRef::Unresolved(..) => ty.clone(),
         }
     }
 }

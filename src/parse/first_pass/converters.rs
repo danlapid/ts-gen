@@ -53,6 +53,19 @@ pub fn convert_class_decl(
         Some(parent)
     });
 
+    // What it implements is no parent of the IR's, which has those of a
+    // class by its declarations.
+    for implemented in &class.implements {
+        let (head, rest) = crate::parse::types::collect_type_name_path(&implemented.expression);
+        let args = implemented.type_arguments.iter().flat_map(|a| &a.params);
+        let generic_args = args.map(|t| convert_ts_type_scoped(t, body_scope, ctx));
+        let written = ir::TypeRef::Reference {
+            segments: [head].into_iter().chain(rest).collect(),
+            generic_args: generic_args.collect(),
+        };
+        ctx.scopes.note_unstated(body_scope, [written]);
+    }
+
     let members: Vec<ir::Member> = class
         .body
         .body
@@ -217,6 +230,8 @@ pub fn convert_function_decl(
         body_scope,
         ctx,
     );
+    let this = func.this_param.as_deref();
+    let return_type = crate::parse::types::without_this(return_type, this, body_scope, ctx.scopes);
 
     Some(ir::FunctionDecl {
         name: rust_name,
@@ -406,7 +421,7 @@ fn convert_ts_type_name_to_ref(type_name: &ast::TSTypeName<'_>) -> ir::TypeRef {
                 generic_args: Vec::new(),
             }
         }
-        ast::TSTypeName::ThisExpression(_) => ir::TypeRef::Unresolved("this".to_string()),
+        ast::TSTypeName::ThisExpression(_) => ir::TypeRef::unresolved("this", []),
     }
 }
 

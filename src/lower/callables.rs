@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use ts_gen_abi::ir as abi;
 use ts_gen_abi::ir::JsEntries;
 use ts_gen_abi::naming;
+use ts_gen_abi::reach::{KEYED, PROPS, VALUE};
 use ts_gen_abi::resolve::Location;
 use ts_gen_abi::text::print_type;
 
@@ -444,6 +445,8 @@ impl<'a> Lowerer<'a> {
             } else if kind != interface && extends.as_ref() == Some(&r) {
                 // A merged interface names the class's parent again.
             } else if kind != interface {
+                let hcx = cx.at(h.scope);
+                self.unstated_when([&h.type_ref], &hcx, VALUE | KEYED | PROPS);
                 self.warn(format!(
                     "`{}` extends `{}` after another class: a class has one prototype chain, so it is left out",
                     c.js_name,
@@ -934,6 +937,7 @@ impl<'a> Lowerer<'a> {
                 .iter()
                 .all(|m| self.holds_value(m, scope, depth)),
             TypeRef::Intersection(ts) => ts.iter().all(|m| self.holds_value(m, scope, depth)),
+            TypeRef::ReadAs { reads, .. } => self.holds_value(reads, scope, depth),
             TypeRef::Reference { segments, .. } => {
                 if let [name] = segments.as_slice() {
                     let binding = self.gctx.scopes.resolve_binding(scope, name);
@@ -954,7 +958,7 @@ impl<'a> Lowerer<'a> {
             TypeRef::KeyOf(_)
             | TypeRef::IndexedAccess(..)
             | TypeRef::Mapped(_)
-            | TypeRef::Unresolved(_) => false,
+            | TypeRef::Unresolved(..) => false,
             TypeRef::Boolean
             | TypeRef::Number
             | TypeRef::String
@@ -1478,6 +1482,7 @@ impl<'a> Lowerer<'a> {
                             ),
                             _ => String::new(),
                         };
+                        self.unstated([c], &cx);
                         self.warn(format!(
                             "`{at}{} extends {}`: only a class, interface or enum bounds a type parameter{copy}, so it is unbounded",
                             p.name,
@@ -1535,7 +1540,11 @@ impl<'a> Lowerer<'a> {
         };
         match self.ty(path.as_ref().unwrap_or(t), cx) {
             abi::Type::Named(r) => Some(r),
-            _ => None,
+            // No parent of the IR's: what it was is still the heir's.
+            _ => {
+                self.unstated_when([t], cx, VALUE | KEYED | PROPS);
+                None
+            }
         }
     }
 
@@ -1691,6 +1700,7 @@ impl<'a> Lowerer<'a> {
                     abi::Type::Str => abi::Type::Str,
                     abi::Type::Scalar(abi::Scalar::F64) => abi::Type::Scalar(abi::Scalar::U32),
                     _ => {
+                        self.unstated([&i.key_type, &i.value_type], &cx);
                         let owner = cx.owner.as_deref().unwrap_or("<anonymous>");
                         let message = format!(
                             "`{owner}[{}]`: an index signature keyed by neither string nor number is not lowered",
@@ -1919,6 +1929,10 @@ impl<'a> Lowerer<'a> {
                     return Vec::new();
                 }
                 None => {
+                    for f in &v.constructs {
+                        let types = f.params.iter().map(|p| &p.type_ref);
+                        self.unstated(types.chain([&f.return_type]), &cx.at(f.body_scope));
+                    }
                     let message = format!(
                         "`{}`: construct signatures returning other than a class or interface are not lowered",
                         v.js_name
@@ -2333,6 +2347,8 @@ impl<'a> Lowerer<'a> {
         doc: Option<String>,
         cx: &Tcx,
     ) -> Vec<Overload> {
+        let cx = &cx.owning(tparams);
+        let ret = ret.map(|r| self.read(r, &cx.returned()));
         let keyed = match form {
             Form::Method(_) => self.keyed_sig(&sig, ret, cx),
             _ => None,
@@ -2522,6 +2538,8 @@ impl<'a> Lowerer<'a> {
                 subst: cx.subst.clone(),
                 decl: cx.decl.clone(),
                 copied: cx.copied,
+                holder: cx.holder.clone(),
+                own: cx.own.clone(),
                 ..Tcx::new(sig.scope, &place, &key)
             };
             let mut own = self.tparams_in(&kept, &read, Some(&key), None);
@@ -3945,7 +3963,10 @@ impl<'a> Lowerer<'a> {
             let at = cx.location();
             let warning =
                 format!("{at}: {why}, so `new()` builds the empty object and requires nothing");
-            self.requires_nothing.push((at, warning.clone()));
+            if let Some(holder) = &cx.holder {
+                self.requires_nothing
+                    .push((holder.clone(), warning.clone()));
+            }
             self.warn(warning);
             self.builds(&[], None).unwrap_or_default()
         })

@@ -848,6 +848,7 @@ impl<'g> Eval<'g> {
             | TypeRef::ObjectLiteral(_)
             | TypeRef::Template { .. } => true,
             TypeRef::Array(e) => self.needs_eval(e, scope),
+            TypeRef::ReadAs { reads, .. } => self.needs_eval(reads, scope),
             TypeRef::Union(u) => u.members().iter().any(|m| self.needs_eval(m, scope)),
             TypeRef::Intersection(v) | TypeRef::Tuple(v) => {
                 v.iter().any(|m| self.needs_eval(m, scope))
@@ -1140,6 +1141,10 @@ impl<'g> Eval<'g> {
                     .collect::<Option<Vec<_>>>()?;
                 return self.synth_dict(props, hint, false, dest, place);
             }
+            TypeRef::ReadAs { reads, held } => TypeRef::ReadAs {
+                reads: Box::new(self.eval(reads, scope, env, dest, hint, place)?),
+                held: held.clone(),
+            },
             other => other.clone(),
         })
     }
@@ -1817,7 +1822,7 @@ impl<'g> Eval<'g> {
                     if !props.iter().any(|p| p.js_name == m.js_name) {
                         props.push(Prop {
                             js_name: m.js_name.clone(),
-                            type_ref: TypeRef::Unresolved("method".into()),
+                            type_ref: TypeRef::unresolved("method", []),
                             optional: m.optional,
                             readonly: true,
                             doc: m.doc.clone(),
@@ -2550,6 +2555,7 @@ pub(crate) fn each_type(ty: &TypeRef, f: &mut impl FnMut(&TypeRef)) {
             m.value.iter().for_each(|v| each_type(v, f));
         }
         TypeRef::ObjectLiteral(props) => props.iter().for_each(|p| each_type(&p.type_ref, f)),
+        TypeRef::ReadAs { reads, .. } => each_type(reads, f),
         _ => {}
     }
 }
@@ -2612,7 +2618,8 @@ fn fallback(ty: &TypeRef) -> TypeRef {
             generic_args,
         } => {
             if segments.len() == 1 && Utility::parse(&segments[0]).is_some() {
-                return generic_args.first().map_or(TypeRef::Object, fallback);
+                let first = generic_args.first().map_or(TypeRef::Object, fallback);
+                return TypeRef::read_as(first, generic_args.iter().skip(1).cloned());
             }
             TypeRef::Reference {
                 segments: segments.clone(),
@@ -2623,11 +2630,16 @@ fn fallback(ty: &TypeRef) -> TypeRef {
         TypeRef::Union(u) => TypeRef::union(u.members().iter().map(fallback)),
         TypeRef::Intersection(v) => simplify_intersection(v.iter().map(fallback).collect()),
         TypeRef::Tuple(v) => TypeRef::Tuple(v.iter().map(fallback).collect()),
-        TypeRef::KeyOf(_) => TypeRef::Unresolved("keyof".into()),
-        TypeRef::IndexedAccess(..) => TypeRef::Unresolved("indexed access type".into()),
-        TypeRef::Mapped(_) => TypeRef::Unresolved("mapped type".into()),
+        // Each holds the type it was, for what that names.
+        TypeRef::KeyOf(_) => TypeRef::unresolved("keyof", [ty.clone()]),
+        TypeRef::IndexedAccess(..) => TypeRef::unresolved("indexed access type", [ty.clone()]),
+        TypeRef::Mapped(_) => TypeRef::unresolved("mapped type", [ty.clone()]),
         TypeRef::Template { .. } => TypeRef::String,
-        TypeRef::ObjectLiteral(_) => TypeRef::Object,
+        TypeRef::ObjectLiteral(_) => TypeRef::read_as(TypeRef::Object, [ty.clone()]),
+        TypeRef::ReadAs { reads, held } => TypeRef::ReadAs {
+            reads: Box::new(fallback(reads)),
+            held: held.clone(),
+        },
         other => other.clone(),
     }
 }
@@ -2998,7 +3010,7 @@ mod tests {
         let TypeKind::TypeAlias(loose) = kind(&gctx, &module, "Loose") else {
             panic!("Loose should stay an alias");
         };
-        assert!(matches!(loose.target, TypeRef::Unresolved(_)));
+        assert!(matches!(loose.target, TypeRef::Unresolved(..)));
     }
 
     #[test]
@@ -3043,7 +3055,7 @@ mod tests {
         );
         assert!(matches!(
             param_type(&gctx, &module, "f", 1),
-            TypeRef::Unresolved(_)
+            TypeRef::Unresolved(..)
         ));
         assert_eq!(param_type(&gctx, &module, "f", 2), &TypeRef::ident("T"));
         let rendered = gctx.diagnostics.render(false);

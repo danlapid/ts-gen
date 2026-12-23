@@ -163,6 +163,11 @@ pub struct ScopeArena {
     /// scope, a property's declaration's) and JS name, so `--annotate` can
     /// carry the tag from a side file.
     nullish: std::collections::HashSet<(ScopeId, String)>,
+    /// The types of what the parse reads nothing of (a member with a
+    /// computed key, a call signature, a class's `implements`), by the
+    /// scope of the declaration each is written in. The IR producer notes
+    /// what they name ([`crate::lower`]).
+    unstated: Vec<(ScopeId, crate::ir::TypeRef)>,
     /// Instance methods keyed by a well-known symbol (`[Symbol.iterator]`),
     /// by the scope their declaration is declared in and its name. Only the
     /// IR producer reads them.
@@ -187,12 +192,6 @@ pub struct ScopeArena {
     /// any file: a query of one of them names it. Only the IR producer
     /// reads them.
     aliases: HashMap<String, Vec<String>>,
-    /// The names every file parsed writes where a value is typed. Only
-    /// the IR producer reads them.
-    valued: std::collections::HashSet<crate::parse::valued::Valued>,
-    /// The name of each class, interface, alias and enum that every file
-    /// parsed declares, in any scope.
-    declared: std::collections::HashSet<String>,
 }
 
 impl ScopeArena {
@@ -203,13 +202,12 @@ impl ScopeArena {
             erased_bounds: HashMap::new(),
             nullish: Default::default(),
             symbol_members: HashMap::new(),
+            unstated: Vec::new(),
             key_params: HashMap::new(),
             keyed: HashMap::new(),
             module_docs: Default::default(),
             queried: Default::default(),
             aliases: HashMap::new(),
-            valued: Default::default(),
-            declared: Default::default(),
         }
     }
 
@@ -233,26 +231,6 @@ impl ScopeArena {
     /// The doc of each `declare module` block of `specifier`.
     pub fn module_docs(&self, specifier: &str) -> &[Option<String>] {
         self.module_docs.get(specifier).map_or(&[], Vec::as_slice)
-    }
-
-    pub(crate) fn note_valued(&mut self, name: crate::parse::valued::Valued) {
-        self.valued.insert(name);
-    }
-
-    pub(crate) fn note_declared(&mut self, name: &str) {
-        self.declared.insert(name.to_string());
-    }
-
-    /// The names written where a value is typed, each with the
-    /// declaration whose type parameter it is, for one: but an argument
-    /// of a generic the input declares, which is a value's as that
-    /// declaration names its parameter.
-    pub(crate) fn valued(&self) -> impl Iterator<Item = (Option<&str>, &str)> {
-        let stated = |v: &&crate::parse::valued::Valued| {
-            !v.via.iter().any(|generic| self.declared.contains(generic))
-        };
-        let names = self.valued.iter().filter(stated);
-        names.map(|v| (v.owner.as_deref(), v.name.as_str()))
     }
 
     pub(crate) fn note_queried(&mut self, path: impl IntoIterator<Item = String>) {
@@ -413,6 +391,30 @@ impl ScopeArena {
     }
 
     /// Create a child scope with the given parent.
+    /// Notes `types`, written in `scope`, as read as nothing.
+    pub(crate) fn note_unstated(
+        &mut self,
+        scope: ScopeId,
+        types: impl IntoIterator<Item = crate::ir::TypeRef>,
+    ) {
+        self.unstated.extend(types.into_iter().map(|t| (scope, t)));
+    }
+
+    pub(crate) fn unstated(&self) -> &[(ScopeId, crate::ir::TypeRef)] {
+        &self.unstated
+    }
+
+    /// Whether `scope` is one declarations are made in, a file's, a
+    /// module's or a namespace's, and no declaration's own.
+    pub(crate) fn declares(&self, scope: ScopeId) -> bool {
+        let scope = self.get(scope);
+        let declared = |b: &Binding| matches!(b, Binding::Declared(_));
+        scope.file.is_some()
+            || scope.exports.is_some()
+            || !scope.namespaces.is_empty()
+            || scope.names.values().any(declared)
+    }
+
     pub fn create_child(&mut self, parent: ScopeId) -> ScopeId {
         let id = ScopeId(self.scopes.len() as u32);
         self.scopes.push(TypeScope::new(Some(parent)));

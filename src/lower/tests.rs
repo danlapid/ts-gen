@@ -10769,7 +10769,6 @@ fn what_a_type_read_as_no_type_of_its_own_names_is_a_value() {
         "declare function g(this: M, x: string): void;",
         "declare function g(cb: (this: M) => void): void;",
         "declare function g(x: new () => M): void;",
-        "declare function g(x: { [P in keyof M as `get${P}`]: M[P] }): void;",
         "declare function g(x: Iterator<string, M>): void;",
         "declare function g<T>(x: T & M): void;",
         "declare class C implements M { a: E; b: E; }",
@@ -10780,6 +10779,7 @@ fn what_a_type_read_as_no_type_of_its_own_names_is_a_value() {
     // A `keyof`, an index's object and a parameter's constraint type no
     // value of it, and neither does an interface that extends it.
     for map in [
+        "declare function g(x: { [P in keyof M as `get${P}`]: M[P] }): void;",
         "declare function g(k: keyof M): void;",
         "declare function g(v: M[\"a\"]): void;",
         "declare function g<K extends keyof M>(v: M[K]): void;",
@@ -10817,6 +10817,213 @@ fn a_type_parameter_a_type_read_as_no_type_names_is_a_value() {
     }
     // A signature's own parameter of that name is no parameter of the class.
     assert!(!store("map<T>(x: T extends object ? T : never): void;"));
+}
+
+/// [`whole_beside`], against the std lib.
+#[track_caller]
+fn whole_beside_std(rest: &str) -> bool {
+    let opts = Options {
+        with: vec![ts_gen_abi::text::parse(crate::STD_IR).unwrap()],
+        ..Options::default()
+    };
+    let src = format!(
+        "interface E {{ type: string; }}
+         interface M {{ a: E; b: E; }}
+         declare function k<K extends keyof M>(k: K): void;
+         {rest}"
+    );
+    let (module, gctx) = crate::parse_source(&src, None).unwrap();
+    let text = ts_gen_abi::text::print(&lower_with(&module, &gctx, &opts).ir);
+    let whole = text.contains("\ninterface M {\n  @js(object");
+    assert!(whole || text.contains("\ntype interface M {"), "{text}");
+    whole
+}
+
+#[test]
+fn a_bound_and_a_default_the_ir_drops_name_values() {
+    for erased in [
+        "declare function v<T extends M[]>(xs: T): void;",
+        "declare function v<T extends M | undefined>(x: T): T;",
+        "interface Other { x: number; } declare function v<T extends M | Other>(x: T): T;",
+        "interface Other { x: number; } declare function v<T extends M & Other>(x: T): T;",
+        "declare function v<T extends () => M>(make: T): void;",
+        "declare function v<T extends Promise<M>>(p: T): T;",
+        "declare function v<T extends Record<string, M>>(p: T): T;",
+        "declare function v<T extends [M, string]>(x: T): void;",
+        "declare function v<T extends { m: M }>(x: T): void;",
+        "declare function v<T extends new () => M>(ctor: T): void;",
+        "declare function v<T extends (this: M) => void>(x: T): void;",
+        "declare function v<T extends (M extends object ? M : never)>(x: T): void;",
+        "type Unwrap<T> = T extends Promise<infer U> ? U : T;
+         declare function v<T extends Unwrap<M>>(x: T): void;",
+        "type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+         declare function v<T extends Mutable<M>>(x: T): void;",
+        "interface I { v<T extends M[]>(x: T): void; } declare const i: I;",
+        "declare class C<T extends M[]> { all(): T; } declare const c: C<M[]>;",
+        "declare class C<T = M[]> { all(): T; } declare const c: C;",
+        "declare class C<T = M extends object ? M : never> { get(): T; } declare const c: C;",
+        "type F<T = M> = () => T; declare const f: F;",
+    ] {
+        assert!(whole_beside_std(erased), "{erased}");
+    }
+}
+
+#[test]
+fn the_object_of_a_lookup_read_as_less_is_a_value() {
+    for erased in [
+        "declare function v(): Array<M>[number];",
+        "declare function v(x: M[][number]): void;",
+        "declare function v(): ReadonlyArray<M>[number];",
+        "declare function v(): [M, string][0];",
+        "declare function v(x: Parameters<(m: M) => void>[0]): void;",
+        "interface Holder<T> { held: T; }
+         declare function v(): Holder<Holder<M>>[\"held\"][\"held\"];",
+        "interface Holder<T> { held: T; } declare class Box<T> { readonly held: T; }
+         declare function v(): (Holder<M> | Box<M>)[\"held\"];",
+        "declare function v(): Record<string, M>[string];",
+        "declare const v: Promise<M>[\"then\"];",
+        "declare function v(): { a: M }[\"a\"];",
+    ] {
+        assert!(whole_beside_std(erased), "{erased}");
+    }
+    // The map of a lookup the lowering evaluates is a map.
+    assert!(!whole_beside_std("declare function v(): M[\"a\"];"));
+}
+
+#[test]
+fn an_argument_of_a_type_the_ir_takes_none_of_is_a_value() {
+    for erased in [
+        "type Unwrap<T> = T extends Promise<infer U> ? U : T; declare function v(): Unwrap<M>;",
+        "type Mutable<T> = { -readonly [K in keyof T]: T[K] }; declare function v(): Mutable<M>;",
+        "declare function v(x: Iterator<string, M>): void;",
+        "declare function v(): InstanceType<new () => M>;",
+        "declare function make<T>(): T; declare const v: typeof make<M>;",
+        "declare function v(): typeof import(\"./x\").make<M>;",
+        "declare function v(): import(\"./x\").Box<M>;",
+        "type Id<T> = T; declare function v(this: Id<M>): void;",
+        "interface F { new (): M; } declare const f: F;",
+        "declare const sym: unique symbol; declare class C { [sym]: M; }",
+        "declare function v(x: string): void; declare function v(this: M, x: number): void;",
+        "declare class C { check(): asserts this is M; }",
+    ] {
+        assert!(whole_beside_std(erased), "{erased}");
+    }
+}
+
+#[test]
+fn a_parent_the_ir_drops_is_a_value_of_its_heir() {
+    for erased in [
+        "interface L extends Array<M> { extra: string; } declare function v(): L;",
+        "declare class L extends Array<M> { }",
+        "declare class C implements M { a: E; b: E; }",
+    ] {
+        assert!(whole_beside_std(erased), "{erased}");
+    }
+}
+
+#[test]
+fn a_parent_a_pass_over_the_ir_leaves_out_is_a_value_of_its_heir() {
+    let (module, gctx) = crate::parse_source(
+        "interface Mixin<T> { mix(): T; }
+         declare class Base { base(): void; }",
+        None,
+    )
+    .unwrap();
+    let opts = Options {
+        lib: Some(LibOptions {
+            name: "l".to_string(),
+            roots: ["Mixin", "Base"].map(String::from).to_vec(),
+        }),
+        ..Options::default()
+    };
+    let lib = lower_with(&module, &gctx, &opts);
+    let src = "interface E { type: string; }
+         interface M { a: E; b: E; }
+         declare function k<K extends keyof M>(k: K): void;
+         interface C extends Mixin<M>, Base {}
+         declare var C: { new(): C; prototype: C; };";
+    let (module, gctx) = crate::parse_source(src, None).unwrap();
+    let opts = Options {
+        with: vec![lib.ir],
+        ..Options::default()
+    };
+    let lowered = lower_with(&module, &gctx, &opts);
+    let text = ts_gen_abi::text::print(&lowered.ir);
+    assert_eq!(
+        lowered.diagnostics,
+        ["`C` implements `Mixin` and has no `mix`, which the input gives it no declaration of, so `Mixin` is left out"]
+    );
+    assert!(text.contains("\ninterface M {\n  @js(object"), "{text}");
+}
+
+#[test]
+fn an_erased_type_names_what_its_scope_resolves() {
+    // Through an alias and a namespace, as a type the IR states is.
+    for named in [
+        "type N = M; declare function v(this: N): void;",
+        "declare namespace NS { type N = M; } declare function v(this: NS.N): void;",
+        "declare namespace NS { function v(this: M): void; }",
+    ] {
+        assert!(whole_beside(named), "{named}");
+    }
+    // A namesake a namespace declares is no `M` of the root, and neither
+    // is a type parameter.
+    for other in [
+        "declare namespace Other { interface M { x: number } function take(this: M): void; }",
+        "declare class Box<M> { m(this: M): void; }",
+        "declare function w<M>(this: M): void;",
+    ] {
+        assert!(!whole_beside(other), "{other}");
+    }
+    // The lib's `Iterator` drops an argument, whatever a namespace
+    // declares by its name.
+    assert!(whole_beside_std(
+        "declare function v(x: Iterator<string, M>): void;
+         declare namespace Util { interface Iterator { n: number } }"
+    ));
+}
+
+#[test]
+fn a_type_the_ir_states_names_no_value_of_its_own() {
+    for stated in [
+        "declare function v<T extends Partial<M>>(x: T): T;",
+        "interface L extends Partial<M> { extra: string; } declare function v(): L;",
+        "type Handlers = { [K in keyof M]?: (e: M[K]) => void };
+         declare function listen(h: Handlers): void;",
+        "declare class Emitter {
+           emit<K extends keyof M>(k: K, ...args: M[K] extends undefined ? [] : [M[K]]): void;
+         }",
+    ] {
+        assert!(!whole_beside(stated), "{stated}");
+    }
+}
+
+#[test]
+fn what_an_unreached_declaration_erases_roots_nothing() {
+    // Nothing that exists at runtime reaches these, so each is kept as it
+    // is declared: a type one of them erases makes none of them real.
+    for src in [
+        "interface HTMLElement { id: string; ownerDocument: Document }
+         interface HTMLElementTagNameMap { a: HTMLElement; div: HTMLElement }
+         interface Document {
+           createElement<K extends keyof HTMLElementTagNameMap>(tagName: K): HTMLElementTagNameMap[K];
+         }",
+        "interface Ev { type: string }
+         interface Opts { a: Ev; b?: Ev }
+         interface Api { get<K extends keyof Opts>(k: K): void; self(): Api }",
+        "interface Ev { type: string }
+         interface Opts { a: Ev; b?: Ev }
+         interface Api { get<K extends keyof Opts>(k: K): void; is(x: unknown): x is Api }",
+    ] {
+        let text = ir(src);
+        assert!(!text.contains("type interface"), "{text}");
+    }
+    // Reached, what it erases is a value where it is.
+    let text = ir("interface Ev { type: string }
+         interface M { a: Ev }
+         interface Api { get<K extends keyof M>(k: K): void; is(x: unknown): x is M }
+         declare const api: Api;");
+    assert!(!text.contains("type interface"), "{text}");
 }
 
 #[test]
@@ -10876,9 +11083,36 @@ fn a_map_warns_of_nothing_it_no_longer_states() {
     let warnings = lower(
         "interface OwnMap extends LibMap { close: Ev; }
          declare function own<K extends keyof OwnMap>(k: K): void;",
-        &[lib],
+        std::slice::from_ref(&lib),
     );
     assert_eq!(warnings, [""; 0]);
+    // One nothing names is a map for the lib's it extends, and says what
+    // that takes from it: no root keeps a lib's map whole.
+    let warnings = lower(
+        "interface OwnMap extends LibMap { close: Ev; fire(): void }
+         interface Dict extends LibMap { close: Ev; }",
+        std::slice::from_ref(&lib),
+    );
+    assert_eq!(
+        warnings,
+        [
+            "`OwnMap`: nothing names it and it extends a lib's `type interface`, which no value is, so it is one without its setters and `fire`",
+            "`Dict`: nothing names it and it extends a lib's `type interface`, which no value is, so it is one without its `new` and setters",
+        ]
+    );
+    // A map's namesake elsewhere keeps what it warns of.
+    let warnings = lower(
+        "interface M extends Array<Ev> { x: string }
+         declare namespace NS {
+           interface M { a: Ev }
+           function k<K extends keyof M>(k: K): void;
+         }",
+        &[],
+    );
+    assert_eq!(
+        warnings,
+        ["`M`: its parent `Array<Ev>` isn't an interface of the input, so `new()` builds the empty object and requires nothing"]
+    );
 }
 
 #[test]

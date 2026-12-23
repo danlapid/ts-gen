@@ -551,7 +551,7 @@ fn named_alike(
         | TypeRef::Mapped(_)
         | TypeRef::Template { .. }
         | TypeRef::ObjectLiteral(_)
-        | TypeRef::Unresolved(_) => false,
+        | TypeRef::Unresolved(..) => false,
         _ => true,
     }
 }
@@ -638,7 +638,6 @@ fn from_file(
     }
     let program = &parsed.program;
     crate::parse::types::note_type_queries(program, &mut gctx.scopes);
-    crate::parse::valued::note_valued(program, &mut gctx.scopes);
     let docs = DocComments::new(&program.comments, &source);
     let scope = gctx.create_child_scope(types_scope(module));
 

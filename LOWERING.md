@@ -3897,8 +3897,8 @@ lost its `new` and its setters; the index reads `CloseEvent` and
 * an import, a declaration of a `declare module`, by the same rule;
 * an export, what [`--provides`](#--provides-results) states the module
   gives to JS;
-* a declaration the input names where a value is typed and the IR
-  doesn't ([What the input names](#what-the-input-names));
+* what a type of one of these names that the IR states less than was
+  written of ([What the IR doesn't state](#what-the-ir-doesnt-state));
 * a declaration the user names one ([Naming a root](#naming-a-root)).
 
 An interface and a type alias are no roots by themselves: nothing of
@@ -3996,16 +3996,24 @@ of what it no longer states, a constructor that requires nothing or a
 property whose union is read as one arm: the read is warned of where an
 index reads it.
 
-### What the input names
+### What the IR doesn't state
 
-The IR states less than the declarations do in places. A conditional or
-a mapped type reads as `Any`, a `this` parameter and a type predicate
-are dropped, a type argument that a lib's declaration doesn't take is
-gone, and what a class `implements` is [no
+The IR states less than the declarations do in places. A conditional
+type reads as `Any`, a `this` parameter and a type predicate are
+dropped, a bound that is no class, interface or enum leaves its
+parameter unbounded, a type argument that a lib's declaration doesn't
+take is gone, and what a class `implements` is [no
 parent](#a-classs-parents). A value of what such a type names crosses
-all the same, so the walk doesn't rely on the IR for it: each
-declaration the input names where a value is typed is reached as a
-value, read from the source as it is written.
+all the same.
+
+So wherever the lowering reads a type as less than it is written, it
+notes the declarations that type names, as it resolves them in the scope
+the type is written in: through an alias, a namespace and the arguments
+an alias is read at, and past a type parameter of the name. Each is a
+value **edge** from the declaration the type is a type of, a class, an
+interface or an alias, followed as that declaration is reached. A type
+of a function, a variable or a constant is followed from the start: they
+exist at runtime.
 
 ```ts
 interface Settings { depth: number }
@@ -4015,35 +4023,61 @@ declare function isSettings(x: unknown): x is Settings;
 
 `isSettings` lowers to `isSettings(x: Any): bool throws;`, which names
 nothing, and `Settings` is an `interface` all the same: the predicate
-names it.
+named it.
 
-* A name is written where a value is typed anywhere but as the operand
-  of a `keyof` or the object of an index, which name a map; in the
-  constraint or the default of a type parameter, reached as the
-  parameter is; as the parent of an interface, reached as the interface
-  is; and as the operand of a `typeof`, which names no type.
-* A type argument of a generic the input declares is left to the walk:
-  it is reached as that declaration names its parameter, which the IR
-  states. An argument of any other generic, a lib's or a utility type,
-  is a value: `Iterator<string, Settings>` against `std`, whose
-  `Iterator` takes one argument, names `Settings` so.
-* Inside a type that is read as no type of its own, a conditional or a
-  mapped type, a `this` parameter, a type predicate and a constructor
-  type, every name is a value, the operand of a `keyof` and the argument
-  of one of the input's generics too: `g(): M extends object ? M :
-  never` makes `M` a value.
-* A declaration's own type parameter written there is a value for each
-  argument it is given: `interface Store<T> { all(): { [P in keyof T]:
-  T[P] } }` makes the `M` of a `Store<M>` a value, though no member of
-  `Store` in the IR names `T` as one.
-* What a class `implements` is a value: each of the class's values is
-  one.
+| read as less | what is noted |
+|---|---|
+| a type with no IR type (`Any`): a conditional, a mapped type with `as`, an `infer`, a `typeof` or an `import()` with arguments, a constructor type, an intersection read as one part | every type written in it |
+| a `this` parameter, a type predicate | its type |
+| `keyof`, an index or a mapped type the producer can't evaluate | what it is written over |
+| a type parameter's bound that is left out, and the argument for a parameter the IR drops | the bound, the argument |
+| an argument of an alias whose type names that parameter nowhere (a brand), of a recursive alias, of a name that is no type | the argument |
+| an argument a lib's declaration doesn't take, and those of a lib type that reads as `Any` | the argument |
+| a parent that lowers to no parent (`extends Array<M>`), a second class, a parent of a function type, what a class `implements` | the parent |
+| a parent, or an arm of a union, that a later pass over the IR leaves out (an interface a class has no member of, a union that makes no enum) | what the declaration named before the pass and doesn't after |
+| a member with a computed key, a call signature, a construct signature of an interface no `var` constructs with, an inline object type with more than properties | its parameters' types and its own |
+| an index signature keyed by neither string nor number, construct signatures that return no class or interface | its types |
 
-This only adds values. A name written so inside an interface that
-nothing reaches was a value before, as what an unreached declaration
-names is; the difference is a declaration reached as a map alone that
-names another where a value is typed, which is now a value whether or
-not the map is ever indexed.
+* What is noted is named as it is written: a value, but for the operand
+  of a `keyof`, which is a map, and the object of an index, whose
+  properties are values. `...args: EventMap[K] extends undefined ? [] :
+  [EventMap[K]]` reads the properties of `EventMap` and makes no value
+  of it. Such a map is reached as one by what the IR states alone: the
+  note makes its properties values and leaves the map as it was.
+* A type parameter of the declaration written there is named so for
+  each argument it is given: `interface Store<T> { all(): T extends
+  object ? T : never }` makes the `M` of a `Store<M>` a value, though no
+  member of `Store` in the IR names `T` as one. A signature's own type
+  parameter of the name is not the declaration's.
+* An edge is followed as its declaration is reached: a member's where it
+  is a value, a property's where an index reads it too, a parent's
+  however it is reached. What an interface nothing reaches erases roots
+  nothing: the interface is [kept whole](#reach), and what it names with
+  it.
+
+  ```ts
+  interface HTMLElement { id: string; ownerDocument: Document }
+  interface HTMLElementTagNameMap { a: HTMLElement; div: HTMLElement }
+  interface Document {
+    createElement<K extends keyof HTMLElementTagNameMap>(tagName: K): HTMLElementTagNameMap[K];
+  }
+  ```
+
+  Nothing here exists at runtime, so all three are `interface`s.
+* Nothing is noted of a type the IR states: a mapped type over a map the
+  producer evaluates (`type Handlers = { [K in keyof EventMap]?: (e:
+  EventMap[K]) => void }` is an interface of `EventMap`'s properties),
+  `Partial<M>` as a parent or a bound, an alias read through to what it
+  stands for.
+* A name is noted as the lowering resolves it, so one it resolves to
+  nothing is noted as nothing: a namesake in another namespace, a type
+  parameter and a declaration of another file are told apart, and a name
+  a stated type would read as a stub (an `import N = M` alias) names no
+  `M` when it is erased either.
+
+An edge only adds values, and what it adds is what the source says:
+with one, a declaration reached as a map alone that names another in a
+type the IR doesn't state reaches it as a value.
 
 ### Naming a root
 
@@ -4066,7 +4100,11 @@ The walk reads the declarations alone, so a value that crosses where
 they name no type is one it can't see: through `any`, `unknown` or
 `object`, through a `typeof` query, which names a value and no type, or
 out of JS the declarations don't describe. What the producer reads less
-precisely than it is written [is seen](#what-the-input-names). An
+precisely than it is written [is noted](#what-the-ir-doesnt-state),
+but for what the parse reads before the lowering does: a call or an
+index signature of a `declare var` static side, a method a utility type
+inherits and an `Extract` by a type wider than its members name what
+they name no longer. An
 interface that is indexed somewhere and whose values cross only so is
 reduced wrongly:
 

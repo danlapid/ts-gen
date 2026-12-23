@@ -21,7 +21,7 @@ change for what its build leaves of five minutes.
 
 | oracle | checks |
 |---|---|
-| `lower-total` | a `.d.ts` lowers, by default and with `--strict-nullable`, to an IR that validates, names every declaration, and prints to text that parses back equal; each constant the text declares is a constant of the IR, of its literal's value and its tag's scalar; with its declarations in the reverse order it lowers to an IR that validates too, with the same `type interface`s |
+| `lower-total` | a `.d.ts` lowers, by default and with `--strict-nullable`, to an IR that validates, names every declaration, and prints to text that parses back equal; each constant the text declares is a constant of the IR, of its literal's value and its tag's scalar; with its declarations in the reverse order it lowers to an IR that validates too, with the same `type interface`s; and a map that a function, a class or a variable names only where the IR states less than is written is an `interface` of it |
 | `lower-siblings` | one TypeScript type lowers alike in the positions IR.md §9 and LOWERING.md read alike: through an alias, with each empty, as a setter, nested, under `NonNullable` and `@tw-nullish`; a member returning a `Promise` rejects with what its `@throws` says (§16), written on it or in an `--annotate` side file; and a `@deprecated` or a `@tw-feature` is stated on the member it is written on, a constant too, and on no other |
 | `rust-total` | a `.d.ts` generates Rust, by default and with `--experimental-generic-mono --fallible`, that parses, skips nothing but for a listed reason, and has an import for every member of the IR, and none for a member of a `type interface` |
 | `rust-siblings` | a member has the same Rust types written out and through an alias, and the alias is declared as its type is as an argument |
@@ -253,9 +253,32 @@ bytes wrote before, in the same order, with these among it. A text
 added, with no bound on a generic's parameter: an interface nothing
 reached is kept whole, `Record` as the bound of an unreached generic
 too, and keyed by what is added it would be a `type interface` without
-its members' names, which `names-grow` would find. `lower-total` lowers each text with its declarations in the
+its members' names, which `names-grow` would find: the last of the
+gaps below. `lower-total` lowers each text with its declarations in the
 reverse order as well, as `reordered` gives it: what is a `type
 interface` doesn't follow the order.
+It writes the erased shapes of LOWERING.md's "What the IR doesn't
+state" too, up to two of a text, drawn after the keyed ones: a
+declaration that names a map declared for a keyed shape only where the
+lowering reads a type as less than it is written. One is a function
+with a type predicate (`x is Km1`), with a `this` parameter of its own
+or of a function type it takes, with a result that is a conditional
+type, an index of a tuple (`[Km1, string][0]`), an alias of a
+conditional at the map (`Ku2<Km1>`) or an interface that extends
+`Array<Km1>`, with a parameter that is a constructor type or an
+intersection (`T & Km1`), or with a type parameter bounded by `Km1[]` or
+by `Km1 | undefined`; a class with a type parameter that defaults to a
+conditional, with a member keyed by a `unique symbol`, or that
+`implements` the map, whose properties it declares again as `tsc` wants;
+or a constant of an interface with a construct signature, or with a
+call signature beside a property. Each exists at runtime, or is the type
+of what does, so its map is a value however it is keyed: `reordered`
+gives the names of the maps so named with the text, and `lower-total`
+holds that none is a `type interface`. The maps are the ones a text
+declares for a keyed shape, never a type parameter, and no shape is of
+an interface nothing reaches, which roots nothing by what it erases. In
+a text `grown` the first part names a map of its own, and the added
+part any.
 A function, a method, a property, an accessor, a variable and a
 constructor has a doc comment at times: `@tw-nullish`, or `@throws` of
 `never`, `TypeError`, `Error`, an error
@@ -358,6 +381,7 @@ shape would be, and no other file knows of a defect.
 A step asks first whether its gap is open, and each is unless the run
 closes it. `--close` takes issues, or `all`, and closes their gaps: the
 shape is written, so the oracles say whether the defect is still there.
+A gap with no issue yet is closed by its name.
 
 ```sh
 just fuzz --close 306 layout-total          # fails while #306 isn't fixed
@@ -666,7 +690,31 @@ its message has a shape of `gaps::REFUSALS`, each of which names its
   declare function f(): Record<string, A>;   // `Object<A>`, and the IR's `Record` has `at` and `setAt`
   ```
 
-Two steps of `src/gaps.rs` have no issue yet, so no `Gap`, and nothing
+* **A whole interface, keyed by what is added**
+  (no issue yet; `--close KeyedByAddition`).
+  In a text `grown`, `gen::dts` has the added part key only the maps it
+  declares itself, and gives its generics' type parameter no bound. An
+  interface nothing reaches is kept whole (LOWERING.md, "Reach"), and
+  the first declaration that exists at runtime to name it decides what
+  it is. Keyed by one that is added it is a `type interface`, which has
+  properties and no member to call, so the names of its constructor, its
+  getters and its setters are gone, which `names-grow` holds of no
+  addition. So are those of `Record`, the bound of a generic that
+  nothing reached:
+
+  ```ts
+  interface D { a: A | null; d: string; }
+  // `interface D`, with `new(a: A!, d: str)`, `get a()`, `set a(value: A!)`, `get d()`, `set d(value: str)`
+  declare function g<K extends keyof D>(key: K): void;
+  // added: `type interface D`, with `get a()` and `get d()`
+
+  interface Kt<M extends Record<string, any>> { q<K extends keyof M>(key: K): void; }
+  // `interface Record<V>`, with `at(key: str): V?` and `setAt(key: str, value: V)`
+  declare const w: Kt<D>;
+  // added: `type interface Record<V>`, with `at` alone
+  ```
+
+Two more steps of `src/gaps.rs` have no issue and no `Gap`, and nothing
 closes them. `gen::dts` has no map extend a dictionary with a property
 whose type holds a literal inside another type, and has no index read a
 map two properties of which are one generic class at two arguments.

@@ -29,7 +29,6 @@ src/
 │   ├── merge.rs               # var + interface merging
 │   ├── classify.rs            # interface classification (class-like vs dictionary)
 │   ├── types.rs               # TS type → IR TypeRef
-│   ├── valued.rs              # the names written where a value is typed, for the reach walk
 │   ├── scope.rs               # scope / TypeId arena
 │   ├── builtins.rs            # the built-in global scope
 │   ├── eval.rs                # post-pass: keyof / mapped / utility type evaluation

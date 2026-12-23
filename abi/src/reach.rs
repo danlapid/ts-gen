@@ -33,16 +33,41 @@ pub enum Roots<'r> {
     /// block, each class, and each interface or enum with a static or a
     /// constructor that runs a JS value. With them the declarations
     /// `named`, and then what none of those reach, which is kept whole.
-    /// `valued` are type parameters, each by its declaration and its
-    /// place among that declaration's, that a member the IR doesn't state
-    /// names as a value.
+    /// `erased` is what the IR's types state less than their source of.
     Real {
         named: &'r [Location],
-        valued: &'r [(Location, usize)],
+        erased: &'r [Erased],
     },
     /// Every declaration but a `type interface`, as the IR states them:
     /// what a valid IR's `type interface`s are reached from.
     Stated,
+}
+
+/// A value's type that a producer read as less than it was written, by
+/// what it named: a value edge the IR's own types no longer state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Erased {
+    /// The declaration the type was written in. It is followed as that
+    /// declaration is reached; with none, it was a function's, a
+    /// variable's or a constant's, which exist at runtime.
+    pub owner: Option<Location>,
+    /// How the owner is reached for it to be followed: [`VALUE`] for a
+    /// member, with [`PROPS`] for a property, and each bit for a parent.
+    pub when: u8,
+    /// What it was named as: [`VALUE`], or the map of a `keyof`
+    /// ([`KEYED`]) and of an index (with [`PROPS`]) that was read as less.
+    /// A map is no more reached for it, as the IR states no key of it:
+    /// the properties an index read are values.
+    pub how: u8,
+    pub names: ErasedName,
+}
+
+/// What an [`Erased`] type named.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ErasedName {
+    Decl(Location),
+    /// A type parameter of the owner.
+    Param(String),
 }
 
 /// How each declaration is reached.
@@ -55,6 +80,7 @@ pub struct Reach {
 struct Reached {
     bits: u8,
     interface: bool,
+    heir: bool,
     /// What first reached it as each of [`VALUE`], [`KEYED`] and
     /// [`PROPS`].
     via: [Option<String>; 3],
@@ -78,6 +104,14 @@ impl Reach {
     pub fn type_level(&self, loc: &Location) -> bool {
         let site = self.sites.get(&(None, loc.clone()));
         site.is_some_and(|s| s.interface && s.bits != 0 && s.bits & VALUE == 0)
+    }
+
+    /// Whether the IR's interface at `loc` is a map for what it extends
+    /// alone: nothing reaches it, and a parent of it is a lib's `type
+    /// interface`.
+    pub fn heir(&self, loc: &Location) -> bool {
+        let site = self.sites.get(&(None, loc.clone()));
+        site.is_some_and(|s| s.heir)
     }
 
     /// The interfaces of the IR that are [`Reach::type_level`], in order
@@ -108,6 +142,10 @@ struct Site<'a> {
     via: [Option<String>; 3],
     /// How it names each of its type parameters, reached as each bit.
     usage: [Vec<u8>; 3],
+    /// What its erased types named, each with how it is reached for that.
+    erased: Vec<(u8, u8, ErasedName)>,
+    /// Whether nothing reaches it and it extends a lib's `type interface`.
+    heir: bool,
 }
 
 impl Site<'_> {
@@ -170,16 +208,22 @@ pub fn reach(ir: &Ir, libs: &[&Ir], roots: Roots<'_>) -> Reach {
     for (i, lib) in libs.iter().enumerate() {
         walk.collect(&lib.items, Some(i), None, &mut Vec::new(), &mut Vec::new());
     }
-    if let Roots::Real { valued, .. } = roots {
-        for (loc, p) in valued {
-            let Some(&i) = walk.index.get(&(None, loc.clone())) else {
-                continue;
-            };
-            // As a value's, and as that of a property an index reads.
-            for b in [0, 2] {
-                if let Some(named) = walk.sites[i].usage[b].get_mut(*p) {
-                    *named |= VALUE;
+    let mut real = Vec::new();
+    if let Roots::Real { erased, .. } = roots {
+        for e in erased {
+            let owner = e
+                .owner
+                .as_ref()
+                .map(|loc| walk.index.get(&(None, loc.clone())));
+            match (owner, &e.names) {
+                (Some(Some(&i)), names) => {
+                    walk.sites[i].erased.push((e.when, e.how, names.clone()))
                 }
+                (None, ErasedName::Decl(loc)) => {
+                    let named = walk.index.get(&(None, loc.clone()));
+                    real.extend(named.map(|i| (*i, e.how)));
+                }
+                _ => {}
             }
         }
     }
@@ -212,6 +256,10 @@ pub fn reach(ir: &Ir, libs: &[&Ir], roots: Roots<'_>) -> Reach {
         }
     }
     walk.take("its own JS value");
+    for (i, how) in real {
+        walk.erased_as(i, how);
+    }
+    walk.take("a type the IR doesn't state");
     walk.close();
     if let Roots::Real { .. } = roots {
         // What nothing real reaches is kept as it is declared, and what it
@@ -227,6 +275,7 @@ pub fn reach(ir: &Ir, libs: &[&Ir], roots: Roots<'_>) -> Reach {
                 // A lib binds nothing of its map, so what extends one is
                 // no value either.
                 let whole = !walk.heir(i, &mut Vec::new());
+                walk.sites[i].heir = !whole;
                 walk.hits
                     .push((i, if whole { VALUE } else { KEYED | PROPS }));
             }
@@ -239,6 +288,7 @@ pub fn reach(ir: &Ir, libs: &[&Ir], roots: Roots<'_>) -> Reach {
         let reached = Reached {
             bits: s.bits,
             interface: s.interface(),
+            heir: s.heir,
             via: s.via,
         };
         ((s.lib, s.loc), reached)
@@ -346,6 +396,8 @@ impl<'a> Walk<'_, 'a> {
                 bits: 0,
                 via: Default::default(),
                 usage: Default::default(),
+                erased: Vec::new(),
+                heir: false,
             };
             site.usage = [0; 3].map(|_: u8| vec![0; site.tparams()]);
             self.sites.push(site);
@@ -446,7 +498,8 @@ impl<'a> Walk<'_, 'a> {
                 let cx = base.with_tparams(&a.tparams);
                 self.enter(&a.tparams);
                 self.ty(&a.ty, bit, &cx);
-                self.leave(&a.tparams, &cx, bit == VALUE)
+                let erased = self.erased(i, bit);
+                self.leave(&a.tparams, &cx, bit == VALUE, &erased)
             }
             TypeDecl::Class(c) => {
                 let cx = base.with_class(c);
@@ -471,7 +524,8 @@ impl<'a> Walk<'_, 'a> {
                         }
                     }
                 }
-                self.leave(&c.tparams, &cx, bit == VALUE)
+                let erased = self.erased(i, bit);
+                self.leave(&c.tparams, &cx, bit == VALUE, &erased)
             }
             TypeDecl::Enum(e) => {
                 if bit == VALUE {
@@ -494,17 +548,102 @@ impl<'a> Walk<'_, 'a> {
         }
     }
 
+    /// Names what the types of the declaration `i` that the IR doesn't
+    /// state did, where it is reached as `bit`, and returns how each
+    /// names a type parameter of the declaration.
+    fn erased(&mut self, i: usize, bit: u8) -> Vec<(String, u8)> {
+        let (mut params, mut decls) = (Vec::new(), Vec::new());
+        for (when, how, names) in &self.sites[i].erased {
+            if when & bit == 0 {
+                continue;
+            }
+            match names {
+                ErasedName::Decl(loc) => {
+                    let named = self.index.get(&(None, loc.clone()));
+                    decls.extend(named.map(|j| (*j, *how)));
+                }
+                ErasedName::Param(name) => params.push((name.clone(), *how)),
+            }
+        }
+        for (j, how) in decls {
+            self.erased_as(j, how);
+        }
+        params
+    }
+
+    /// Names the declaration `j` as a type the IR doesn't state did: a
+    /// value, or a map whose properties an index read. A map is reached
+    /// as one by what the IR states alone, so here its properties are
+    /// values and it is as it was.
+    fn erased_as(&mut self, j: usize, how: u8) {
+        if how & VALUE != 0 {
+            self.hits.push((j, VALUE));
+        } else if how & PROPS != 0 {
+            self.props_of(j, &mut Vec::new());
+        }
+    }
+
+    /// Names what the properties of `j` hold as values, its own and its
+    /// parents'.
+    fn props_of(&mut self, j: usize, seen: &mut Vec<usize>) {
+        if seen.contains(&j) {
+            return;
+        }
+        seen.push(j);
+        let site = &self.sites[j];
+        let (lib, loc, decl) = (site.lib, site.loc.clone(), site.decl);
+        let TypeDecl::Class(c) = decl else {
+            self.hits.push((j, VALUE));
+            return;
+        };
+        let base = Context {
+            lib,
+            ..loc.context()
+        };
+        let cx = base.with_class(c);
+        self.enter(&c.tparams);
+        for m in c.members.iter().filter(|m| is_property(m)) {
+            self.ty(&m.result, VALUE, &cx);
+        }
+        self.leave(&c.tparams, &cx, false, &[]);
+        for parent in c.extends.iter().chain(&c.implements) {
+            let Some(Target::Decl(at, _)) = self.sym.resolve(&parent.path, &cx) else {
+                continue;
+            };
+            let key = (self.sym.lib_of(&parent.path, &cx), at.clone());
+            if let Some(&k) = self.index.get(&key) {
+                self.props_of(k, seen);
+            }
+        }
+    }
+
     fn enter(&mut self, ps: &'a [TypeParam]) {
         self.scope.extend(ps.iter().map(|p| (p.name.as_str(), 0)));
     }
 
     /// Names what the bounds and defaults of `ps` do, each as its
     /// parameter is named, and returns how each is. One that nothing
-    /// names is a value where `value`. The map of a `keyof` bound is a
-    /// map however its key is named.
-    fn leave(&mut self, ps: &'a [TypeParam], cx: &Context<'_>, value: bool) -> Vec<u8> {
+    /// names is a value where `value`, whatever `erased` names it as: how
+    /// a type the IR doesn't state did, which only adds to what the IR
+    /// says. The map of a `keyof` bound is a map however its key is named.
+    fn leave(
+        &mut self,
+        ps: &'a [TypeParam],
+        cx: &Context<'_>,
+        value: bool,
+        erased: &[(String, u8)],
+    ) -> Vec<u8> {
         let start = self.scope.len() - ps.len();
         let mut followed = vec![0u8; ps.len()];
+        // Not while the parameters the IR names are found.
+        let erased = |p: &TypeParam| {
+            let named = erased.iter().filter(|(name, _)| *name == p.name);
+            named.fold(0, |all, (_, how)| all | how)
+        };
+        let erased: Vec<u8> = match self.unnamed_are_values {
+            true => ps.iter().map(erased).collect(),
+            false => vec![0; ps.len()],
+        };
         loop {
             let mut more = false;
             for (i, p) in ps.iter().enumerate() {
@@ -512,6 +651,7 @@ impl<'a> Walk<'_, 'a> {
                     0 if value && self.unnamed_are_values => VALUE,
                     named => named,
                 };
+                let named = named | erased[i];
                 let new = named & !followed[i];
                 if new == 0 {
                     continue;
@@ -536,7 +676,8 @@ impl<'a> Walk<'_, 'a> {
                 self.ty(map, KEYED, cx);
             }
         }
-        self.scope.drain(start..).map(|(_, named)| named).collect()
+        let named = self.scope.drain(start..).zip(erased);
+        named.map(|((_, named), erased)| named | erased).collect()
     }
 
     /// Names what the signature of `m`, written in `cx`, does: every type
@@ -551,7 +692,7 @@ impl<'a> Walk<'_, 'a> {
         if let Some(e) = &m.throws {
             self.path(e, VALUE, &cx);
         }
-        self.leave(&m.tparams, &cx, true);
+        self.leave(&m.tparams, &cx, true, &[]);
     }
 
     /// Names what `t`, written in `cx`, does where it is reached as
@@ -659,7 +800,7 @@ mod tests {
         let named: Vec<Location> = named.iter().map(|n| at(n)).collect();
         let roots = Roots::Real {
             named: &named,
-            valued: &[],
+            erased: &[],
         };
         reach(&ir, &[], roots)
     }
@@ -851,17 +992,92 @@ mod tests {
         assert_eq!(r.bits(&at("M2")), KEYED | VALUE);
     }
 
-    #[test]
-    fn a_parameter_stated_a_values_is_one_whatever_names_it() {
-        let src = format!(
-            "ir 1;\n{REC}\nclass Store<T: Rec> {{ at<K in keyof T>(k: K); }}\nget s(): Store<M>;"
-        );
-        let ir = crate::text::parse(&src).unwrap();
-        let valued = [(at("Store"), 0)];
-        for (valued, bits) in [(&valued[..], KEYED | VALUE), (&[], KEYED)] {
-            let roots = Roots::Real { named: &[], valued };
-            assert_eq!(reach(&ir, &[], roots).bits(&at("M")), bits);
+    fn erasing(src: &str, erased: &[Erased]) -> Reach {
+        let ir = crate::text::parse(&format!("ir 1;\n{src}")).unwrap();
+        let roots = Roots::Real { named: &[], erased };
+        reach(&ir, &[], roots)
+    }
+
+    fn erased(owner: Option<&str>, when: u8, names: ErasedName) -> Erased {
+        Erased {
+            how: VALUE,
+            owner: owner.map(at),
+            when,
+            names,
         }
+    }
+
+    #[test]
+    fn an_erased_type_parameter_is_a_value_where_its_owner_is_reached_for_it() {
+        let src =
+            format!("{REC}\nclass Store<T: Rec> {{ at<K in keyof T>(k: K); }}\nget s(): Store<M>;");
+        let param = || ErasedName::Param("T".into());
+        assert_eq!(erasing(&src, &[]).bits(&at("M")), KEYED);
+        let stated = [erased(Some("Store"), VALUE, param())];
+        assert_eq!(erasing(&src, &stated).bits(&at("M")), KEYED | VALUE);
+        // A map's property is read by an index alone.
+        let stated = [erased(Some("Store"), PROPS, param())];
+        assert_eq!(erasing(&src, &stated).bits(&at("M")), KEYED);
+    }
+
+    #[test]
+    fn an_erased_map_of_a_parameter_the_ir_names_nowhere_leaves_it_a_value() {
+        // The IR alone has `T` named by nothing, so a value: what was
+        // erased of it only adds to that.
+        let src = "interface E { get type(): str; }
+             interface M { get open(): E; }
+             class Store<T = M> { run(): Any; }";
+        let mut map = erased(Some("Store"), VALUE, ErasedName::Param("T".into()));
+        map.how = KEYED | PROPS;
+        let r = erasing(src, &[map]);
+        assert_eq!(r.bits(&at("M")) & VALUE, VALUE);
+    }
+
+    #[test]
+    fn an_erased_index_reads_properties_and_makes_no_map() {
+        let src = "interface E { get type(): str; }
+             interface M { get open(): E; }
+             class Real { run(): Any; }";
+        let mut index = erased(Some("Real"), VALUE, ErasedName::Decl(at("M")));
+        index.how = KEYED | PROPS;
+        let r = erasing(src, &[index.clone()]);
+        // The IR keys `M` nowhere, so it is as it was: kept whole.
+        assert!(!r.type_level(&at("M")));
+        assert_eq!(r.bits(&at("E")), VALUE);
+        // Where the IR does, the properties the erased index read are
+        // values and `M` is the map the IR states.
+        let keyed = format!("{src}\non<K in keyof M>(k: K);");
+        let r = erasing(&keyed, &[index]);
+        assert!(r.type_level(&at("M")));
+        assert_eq!(r.bits(&at("E")), VALUE);
+    }
+
+    #[test]
+    fn an_erased_type_is_followed_as_its_owner_is_reached() {
+        let src = "interface E { get type(): str; }
+             interface M { get open(): E; }
+             interface N { get open(): E; }
+             interface Api { get<K in keyof N>(k: K); }
+             class Real { on<K in keyof M>(k: K); }";
+        let decl = |name: &str| ErasedName::Decl(at(name));
+        // Of a class, which is real.
+        let r = erasing(src, &[erased(Some("Real"), VALUE, decl("M"))]);
+        assert!(!r.type_level(&at("M")));
+        // Of a function, with no declaration to be reached.
+        let r = erasing(src, &[erased(None, VALUE, decl("M"))]);
+        assert!(!r.type_level(&at("M")));
+        // Of an interface nothing reaches, it makes nothing real: what
+        // `Api` keys is kept whole with it.
+        let r = erasing(src, &[erased(Some("E"), VALUE, decl("Api"))]);
+        assert!(!r.type_level(&at("N")));
+        assert!(r.type_level(&at("M")));
+        // Of a map, where an index reads its properties.
+        let src = format!("{src}\nclass Reads {{ at<K in keyof M>(k: K): M[K] = E; }}");
+        let r = erasing(&src, &[erased(Some("M"), VALUE, decl("N"))]);
+        assert_eq!(r.bits(&at("Api")), VALUE);
+        assert!(!r.type_level(&at("N")));
+        let r = erasing(&src, &[erased(Some("M"), VALUE | PROPS, decl("Api"))]);
+        assert!(r.type_level(&at("N")));
     }
 
     #[test]

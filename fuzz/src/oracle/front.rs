@@ -20,7 +20,7 @@ use crate::{gaps, stage, Failure, Oracle, Source};
 
 pub const LOWER: Oracle = Oracle {
     name: "lower-total",
-    about: "a `.d.ts` lowers, strict or not, to an IR that validates and reads back, with each constant it declares",
+    about: "a `.d.ts` lowers, strict or not, to an IR that validates and reads back, with each constant it declares and each map it names where the IR states less an `interface`",
     check: lower_total,
     cost: 8,
 };
@@ -247,14 +247,33 @@ fn ordered(ir: &Ir, reversed: &str, strict: bool) -> Result<(), Failure> {
     ))
 }
 
+/// LOWERING.md, "What the IR doesn't state": a map that a function, a
+/// class or a variable names where the IR states less than is written
+/// is a value all the same. Gives each map of `whole`, the ones a text
+/// names so, that `ir` states a `type interface`.
+fn reduced(ir: &Ir, whole: &[String]) -> Vec<(&'static str, String)> {
+    let mut stated = BTreeSet::new();
+    maps(&ir.items, "", &mut stated);
+    let reduced = whole.iter().filter(|name| stated.contains(*name));
+    let reduced: BTreeSet<&String> = reduced.collect();
+    let what = "a map named where the IR states less than is written is a `type interface`";
+    let line = |name: &String| format!("`{name}` is a `type interface`");
+    reduced.into_iter().map(|name| (what, line(name))).collect()
+}
+
 fn lower_total(src: &mut Source) -> Result<(), Failure> {
-    let (dts, reversed) = dts::reordered(src, For::Ir { strict: false });
+    let dts::Reordered {
+        text: dts,
+        reversed,
+        whole,
+    } = dts::reordered(src, For::Ir { strict: false });
     stage(&dts);
     dump(&dts);
     for strict in [false, true] {
         let ir = lower(&dts, strict)?;
         let mut unsound = unsound(&ir);
         unsound.extend(unread(&dts, &ir));
+        unsound.extend(reduced(&ir, &whole));
         let Some((what, _)) = unsound.first() else {
             stage(&reversed);
             ordered(&ir, &reversed, strict)?;
@@ -1534,4 +1553,53 @@ fn rust_siblings(src: &mut Source) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A text whose predicate names the map its function keys.
+    const NAMED: &str = "interface E { type: string }
+interface M { a: E; b: E }
+declare function k<K extends keyof M>(k: K): void;
+declare function f(x: unknown): x is M;
+";
+
+    /// What `NAMED` would lower to with nothing noted of the predicate:
+    /// `M` as what keys it reaches it, a map alone.
+    const REDUCED: &str = "ir 1;
+
+interface E {
+  @js(object = { type = type })
+  new(type: str);
+  get type(): str;
+  set type(value: str);
+}
+
+type interface M {
+  get a(): E;
+  get b(): E;
+}
+
+k<K in keyof M>(k: K) throws;
+f(x: Any): bool throws;
+";
+
+    /// `reduced` finds a map the text names where the IR states less
+    /// that is a `type interface` of it, once, and none in the IR the
+    /// producer lowers the text to.
+    #[test]
+    fn a_reduced_map_is_found() {
+        let whole = ["M".to_string(), "M".to_string()];
+        let ir = text::parse(REDUCED).unwrap();
+        assert!(validate(&ir).is_ok());
+        let found: Vec<String> = reduced(&ir, &whole).into_iter().map(|(_, e)| e).collect();
+        assert_eq!(found, ["`M` is a `type interface`"]);
+        // A map the text doesn't name so is one alone.
+        assert_eq!(reduced(&ir, &["E".to_string()]), []);
+        assert_eq!(reduced(&ir, &[]), []);
+        let lowered = lower(NAMED, false).unwrap();
+        assert_eq!(reduced(&lowered, &whole), []);
+    }
 }
