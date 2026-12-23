@@ -21,9 +21,9 @@ change for what its build leaves of five minutes.
 
 | oracle | checks |
 |---|---|
-| `lower-total` | a `.d.ts` lowers, by default and with `--strict-nullable`, to an IR that validates, names every declaration, and prints to text that parses back equal; each constant the text declares is a constant of the IR, of its literal's value and its tag's scalar |
+| `lower-total` | a `.d.ts` lowers, by default and with `--strict-nullable`, to an IR that validates, names every declaration, and prints to text that parses back equal; each constant the text declares is a constant of the IR, of its literal's value and its tag's scalar; with its declarations in the reverse order it lowers to an IR that validates too, with the same `type interface`s |
 | `lower-siblings` | one TypeScript type lowers alike in the positions IR.md §9 and LOWERING.md read alike: through an alias, with each empty, as a setter, nested, under `NonNullable` and `@tw-nullish`; a member returning a `Promise` rejects with what its `@throws` says (§16), written on it or in an `--annotate` side file; and a `@deprecated` or a `@tw-feature` is stated on the member it is written on, a constant too, and on no other |
-| `rust-total` | a `.d.ts` generates Rust, by default and with `--experimental-generic-mono --fallible`, that parses, skips nothing but for a listed reason, and has an import for every member of the IR |
+| `rust-total` | a `.d.ts` generates Rust, by default and with `--experimental-generic-mono --fallible`, that parses, skips nothing but for a listed reason, and has an import for every member of the IR, and none for a member of a `type interface` |
 | `rust-siblings` | a member has the same Rust types written out and through an alias, and the alias is declared as its type is as an argument |
 | `rust-gates` | a `.d.ts` that states features generates Rust, by default and with `--experimental-generic-mono --fallible`, whose gates add only themselves and the doc lines that say them, and under every set of its features, with what each enables in the `[features]` table: every type, module and function an item names is there, every private item is used by another, and a public item is there where the features its doc requires are enabled; the table has the features the IR states and is TOML `cargo` reads; each constant of the IR is a `pub const` that is there only with the features it and what it is in state, and is deprecated as the IR states it |
 | `text-roundtrip` | a generated IR, and a generated type, print to text that parses back equal |
@@ -223,6 +223,39 @@ class, a `const` of the top level and of a namespace, an interface and
 the `declare var` of its constructor with the literal on the variable
 and at times on the interface too, and a variable that is an object of
 constants. `lower-total` finds each by its name in the IR.
+It writes the keyed shapes of LOWERING.md's "Type parameters" and
+"Reach" too: a type parameter `K extends keyof M` on a function and on a
+method of a class and of an interface, a static one too, with `M[K]` as
+a parameter, an optional one, a callback's parameter and the result,
+alone, in a `Promise`, in an array and beside `undefined`, each or none.
+`M` is a dictionary, a class or an interface the text declares, in a
+namespace too, which its other declarations name as a value or don't; a
+map declared for the shape, an interface or an alias of an object type,
+with a property that is no identifier at times, and of types that are a
+class, a primitive, an
+empty beside one, a function type, `any` and a dictionary of the text;
+a map that extends one of these; and the type parameter of a generic
+class or interface (`class Kt1<M extends Record<string, A>>`, of `any`,
+or unbounded), which a variable, a function's result and a parent
+(`extends Kt1<Km2>`) name at a map. A generic names itself at its
+parameter, and one to three of them are a cycle: each has a property of
+the next at its own parameter, and members that key the parameter, hold
+it, or key and index another of the cycle at it
+(`q<K extends keyof Kg2<M>>(key: K): Kg2<M>[K]`). A map is a value at
+times, of a variable, and an interface with keyed methods is at times
+reached by none. Under a bound of `A` the argument is an interface,
+which the producer reads and `tsc` wants an index signature of. These
+are drawn after everything else a text has, up to three shapes, and
+each declaration is put at a place among the others that is drawn too,
+a map before what keys it or after: the rest of a text is what its
+bytes wrote before, in the same order, with these among it. A text
+`grown` has them in both parts, and the added one keys only what is
+added, with no bound on a generic's parameter: an interface nothing
+reached is kept whole, `Record` as the bound of an unreached generic
+too, and keyed by what is added it would be a `type interface` without
+its members' names, which `names-grow` would find. `lower-total` lowers each text with its declarations in the
+reverse order as well, as `reordered` gives it: what is a `type
+interface` doesn't follow the order.
 A function, a method, a property, an accessor, a variable and a
 constructor has a doc comment at times: `@tw-nullish`, or `@throws` of
 `never`, `TypeError`, `Error`, an error
@@ -603,6 +636,15 @@ its message has a shape of `gaps::REFUSALS`, each of which names its
   declare class Sib { later(): Promise<T1>; }  // a `Promise` of `JsString`, where `S` is `T1`
   ```
 
+  And a parameter that is an index by a key of a map with a property
+  that is a `T | null`, which no issue lists yet:
+
+  ```ts
+  interface D { a: A | null; d: string; }
+  declare function set<K extends keyof D>(key: K, value: D[K]): void;
+  // `value: D[K] = DKind!`: "no binding for a nullable parameter; skipped"
+  ```
+
 * **Literals an alias has too, written out**
   ([#321](https://github.com/wasm-bindgen/ts-gen/issues/321)).
   For Rust, `siblings` writes no `_s` member for a union of literals.
@@ -623,3 +665,18 @@ its message has a shape of `gaps::REFUSALS`, each of which names its
   ```ts
   declare function f(): Record<string, A>;   // `Object<A>`, and the IR's `Record` has `at` and `setAt`
   ```
+
+Two steps of `src/gaps.rs` have no issue yet, so no `Gap`, and nothing
+closes them. `gen::dts` has no map extend a dictionary with a property
+whose type holds a literal inside another type, and has no index read a
+map two properties of which are one generic class at two arguments.
+Neither lowers to an IR that validates, before the keyed shapes too:
+
+```ts
+interface I { p: ("a" | "b")[]; }
+interface Km extends I { e: A; }
+// "`@js(object)`: the property `p` is `arr<IP>`, which doesn't hold `p: arr<KmP>`"
+interface H { p: Holder<A>; q: Holder<B>; }
+declare function f<K extends keyof H>(key: K): H[K];
+// `H[K] = Holder`: "`Holder` takes 1 type arguments, not 0"
+```

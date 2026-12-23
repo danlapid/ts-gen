@@ -6,7 +6,7 @@
 //! say of one TypeScript type in two positions, or under two doc
 //! comments, and compare what the producer made of each.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use ts_gen::lower::{lower_with, Options};
 use ts_gen_abi::ir::*;
@@ -45,7 +45,7 @@ pub(crate) fn dump(text: &str) {
 }
 
 /// The IR of `dts`, as `ts-gen --ir` lowers it.
-fn lower(dts: &str, strict: bool) -> Result<Ir, Failure> {
+pub fn lower(dts: &str, strict: bool) -> Result<Ir, Failure> {
     let parsed = ts_gen::parse_source(dts, None);
     let (module, gctx) =
         parsed.map_err(|e| Failure::new(format!("the text doesn't parse\n{e}"), dts))?;
@@ -197,8 +197,58 @@ fn member_text(m: &Member) -> String {
     text::print(&ir).replace("ir 1;", "").trim().to_string()
 }
 
+/// The interfaces of `items` that are `type interface`s, each by its
+/// path.
+fn maps(items: &[Decl], at: &str, out: &mut BTreeSet<String>) {
+    for d in items {
+        match d {
+            Decl::Namespace(n) => maps(&n.items, &format!("{at}{}.", n.name), out),
+            Decl::Module(m) => maps(&m.items, &format!("{at}{:?}.", m.spec), out),
+            Decl::Class(c) if c.type_level => drop(out.insert(format!("{at}{}", c.name))),
+            _ => {}
+        }
+    }
+}
+
+/// LOWERING.md, "Reach": an interface is a `type interface` by how what
+/// exists at runtime reaches it, which the order its text declares it
+/// and what names it in doesn't change. `reversed` is the text of `ir`
+/// with its declarations in the reverse order: it lowers to an IR that
+/// validates, with the same `type interface`s.
+fn ordered(ir: &Ir, reversed: &str, strict: bool) -> Result<(), Failure> {
+    let back = lower(reversed, strict)?;
+    let input = |back: &Ir| format!("{reversed}\n// {}:\n{}", mode(strict), text::print(back));
+    if let Err(es) = validate(&back) {
+        let errors: Vec<String> = es.iter().map(ToString::to_string).collect();
+        let what = "a lowered IR doesn't validate, with its declarations in the reverse order";
+        return Err(Failure::new(
+            format!("{what}\n{}", errors.join("\n")),
+            input(&back),
+        ));
+    }
+    let (mut written, mut turned) = (BTreeSet::new(), BTreeSet::new());
+    maps(&ir.items, "", &mut written);
+    maps(&back.items, "", &mut turned);
+    if written == turned {
+        return Ok(());
+    }
+    let one = |name: &&String| match written.contains(*name) {
+        true => format!("`{name}` is a `type interface`, and an `interface` in the reverse order"),
+        false => format!("`{name}` is an `interface`, and a `type interface` in the reverse order"),
+    };
+    let lines: Vec<String> = written
+        .symmetric_difference(&turned)
+        .map(|n| one(&n))
+        .collect();
+    let what = "an interface is a `type interface` by the order of the declarations";
+    Err(Failure::new(
+        format!("{what}\n{}\n\n{}", mode(strict), lines.join("\n")),
+        format!("{}\n// as written:\n{}", input(&back), text::print(ir)),
+    ))
+}
+
 fn lower_total(src: &mut Source) -> Result<(), Failure> {
-    let dts = dts::file(src, For::Ir { strict: false });
+    let (dts, reversed) = dts::reordered(src, For::Ir { strict: false });
     stage(&dts);
     dump(&dts);
     for strict in [false, true] {
@@ -206,6 +256,8 @@ fn lower_total(src: &mut Source) -> Result<(), Failure> {
         let mut unsound = unsound(&ir);
         unsound.extend(unread(&dts, &ir));
         let Some((what, _)) = unsound.first() else {
+            stage(&reversed);
+            ordered(&ir, &reversed, strict)?;
             continue;
         };
         // The first thing wrong, with each error that says it.
@@ -1244,18 +1296,29 @@ impl Bindings {
     }
 }
 
+/// What `rust-total` finds of the members of a text's IR in its Rust.
+#[derive(Default)]
+struct Looked {
+    /// How many members it looked for an import of.
+    members: usize,
+    /// The members that have none.
+    unbound: Vec<String>,
+    /// The members of a `type interface` that have one.
+    bound: Vec<String>,
+}
+
 /// The members of `dts`'s IR that have no import in `rust`: one with as
 /// many parameters, or any at all where the member passes constants. A
-/// dictionary's `new` is written in Rust.
-///
-/// Gives how many members it looked for, too.
-fn unbound(dts: &str, bindings: &Bindings) -> Result<(usize, Vec<String>), Failure> {
+/// dictionary's `new` is written in Rust. And the members of a `type
+/// interface` that have one, where "no import is made for it"
+/// (CONVENTIONS.md, "Type interfaces").
+fn looked(dts: &str, bindings: &Bindings) -> Result<Looked, Failure> {
     let ir = lower(dts, false)?;
+    let mut out = Looked::default();
     if validate(&ir).is_err() {
-        return Ok((0, Vec::new()));
+        return Ok(out);
     }
     let keys = Keys::new(&ir);
-    let (mut looked, mut out) = (0, Vec::new());
     for k in keys.members() {
         let m = k.member;
         let js = |c: &'_ Class| c.meta.attrs.js.rename().unwrap_or(&c.name).to_string();
@@ -1289,21 +1352,18 @@ fn unbound(dts: &str, bindings: &Bindings) -> Result<(usize, Vec<String>), Failu
             _ => js_name(m),
         };
         let arity = |b: &&Binding| args(m).is_some() || b.params.len() == m.params.len();
-        looked += 1;
-        if !bindings.named(owner, form, name).iter().any(arity) {
-            let ir = Ir {
-                items: vec![Decl::Member(m.clone())],
-                ..Default::default()
-            };
-            let text = text::print(&ir).replace("ir 1;", "");
-            out.push(format!(
-                "{}: {}",
-                owner.unwrap_or("the module"),
-                text.trim()
-            ));
+        let named = bindings.named(owner, form, name);
+        let line = || format!("{}: {}", owner.unwrap_or("the module"), member_text(m));
+        if k.class().is_some_and(|c| c.type_level) {
+            out.bound.extend((!named.is_empty()).then(line));
+            continue;
+        }
+        out.members += 1;
+        if !named.iter().any(arity) {
+            out.unbound.push(line());
         }
     }
-    Ok((looked, out))
+    Ok(out)
 }
 
 /// How many members of `dts`'s IR `rust-total` looks for an import of,
@@ -1315,7 +1375,7 @@ pub fn looked_for(dts: &str) -> usize {
     let Ok(file) = syn::parse_file(&generated.rust) else {
         return 0;
     };
-    unbound(dts, &Bindings::of(&file)).map_or(0, |(looked, _)| looked)
+    looked(dts, &Bindings::of(&file)).map_or(0, |looked| looked.members)
 }
 
 fn rust_total(src: &mut Source) -> Result<(), Failure> {
@@ -1340,7 +1400,14 @@ fn rust_total(src: &mut Source) -> Result<(), Failure> {
                 "a binding is skipped\n{what}\n\n{w}\n{lines}"
             )));
         }
-        let (_, unbound) = unbound(&dts, &Bindings::of(&file))?;
+        let Looked { unbound, bound, .. } = looked(&dts, &Bindings::of(&file))?;
+        if !bound.is_empty() {
+            return Err(fail(format!(
+                "a member of a `type interface` has a binding\n{}\n\n{}",
+                config(mono),
+                bound.join("\n")
+            )));
+        }
         if let Some(first) = unbound.first() {
             let form = first.split(['(', '<']).next().unwrap_or_default();
             let form: String = form.chars().filter(|c| !c.is_ascii_digit()).collect();

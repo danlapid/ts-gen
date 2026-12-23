@@ -19,7 +19,7 @@ use ts_gen_abi::json::Json;
 use ts_gen_abi::key::Keys;
 use ts_gen_abi::resolve::{Context, Target};
 
-use crate::gen::dts::{Arms, Dts, For, Leaf, Param, Ty, NULL};
+use crate::gen::dts::{Arms, Dts, For, Keyed, Leaf, Param, Ty, NULL};
 use crate::gen::valid::Within;
 use crate::oracle::names::{field, holds, string};
 
@@ -592,6 +592,59 @@ pub(crate) fn param_unread(g: &Dts, ty: &Ty) -> bool {
         arms.null || arms.undefined
     };
     rust(g) && g.overloaded && g.any(ty, &empty) && open(Gap::RustSkips)
+}
+
+/// #295 to #300, #320: for Rust, no parameter that is an index of `map`
+/// by its key where a property of the map is a `T | null` and no
+/// `undefined`, or isn't known: what the index reads is then a `T!`, and
+/// its member is skipped for "a nullable parameter".
+pub(crate) fn lookup_unbound(g: &Dts, map: &Keyed) -> bool {
+    let null = |(optional, ty): &(bool, Ty)| {
+        let arms = g.arms(ty);
+        arms.null && !arms.undefined && !optional
+    };
+    let null = map.props.as_ref().is_none_or(|ps| ps.iter().any(null));
+    rust(g) && null && open(Gap::RustSkips)
+}
+
+/// No issue yet, so no `Gap`, and nothing closes it: whether no map
+/// extends `parent`, a dictionary with a property whose type holds a
+/// literal inside another type. The property's enum is named for the
+/// dictionary where it reads it and for the child where the child's
+/// object constructor takes it, which doesn't validate:
+/// "`@js(object)`: the property `p` is `arr<IP>`, which doesn't hold
+/// `p: arr<KmP>`".
+pub(crate) fn parent_unread(g: &Dts, parent: &Keyed) -> bool {
+    let literal = |t: &Ty| matches!(t, Ty::Lit(_));
+    let inside = |(_, ty): &(bool, Ty)| {
+        let arms = g.arms(ty);
+        let holds = |t: &Ty| !literal(t) && g.any(t, &literal);
+        arms.values.iter().any(holds)
+    };
+    parent
+        .props
+        .as_ref()
+        .is_some_and(|ps| ps.iter().any(inside))
+}
+
+/// No issue yet, so no `Gap`, and nothing closes it: whether no index
+/// reads `map`, two properties of which are one generic class at two
+/// arguments. What the index reads with its key erased is then the class
+/// with no argument, which doesn't validate: "`Holder` takes 1 type
+/// arguments, not 0".
+pub(crate) fn lookup_unread(g: &Dts, map: &Keyed) -> bool {
+    let mut classes: Vec<Ty> = Vec::new();
+    for (_, ty) in map.props.iter().flatten() {
+        classes.extend(g.arms(ty).values);
+    }
+    let apart = |a: &Ty, b: &Ty| match (a, b) {
+        (Ty::Ref(a, to), Ty::Ref(b, with)) => {
+            let wire = matches!(a.as_str(), "Array" | "ReadonlyArray" | "Promise");
+            a == b && to != with && !wire
+        }
+        _ => false,
+    };
+    classes.iter().any(|a| classes.iter().any(|b| apart(a, b)))
 }
 
 /// #295 to #300, #320: for Rust, no rest after a parameter of `params`

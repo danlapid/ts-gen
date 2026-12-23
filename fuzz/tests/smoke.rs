@@ -931,6 +931,42 @@ mod front {
         "/** @tw-abi ",
         ": 0x8000;",
         ": 1e21;",
+        "<K extends keyof Km",
+        "<K extends keyof D>",
+        "<K extends keyof I",
+        "<K extends keyof C",
+        "<K extends keyof N",
+        "<K extends keyof M>",
+        "<K extends keyof Kg",
+        "(key: K): void;",
+        "(key: K): boolean;",
+        ", cb: (e: ",
+        ", value: ",
+        ", value?: ",
+        "[K];",
+        "[K]>;",
+        "[K] | undefined;",
+        "[K][];",
+        "type Km",
+        "-x\"",
+        " extends Km",
+        " extends I",
+        " extends D ",
+        "static n",
+        "<M extends Record<string, any>> {",
+        "<M extends Record<string, A>> {",
+        "<M> {",
+        "<M>;",
+        ": M;",
+        " extends Kt",
+        " extends Kg",
+        "(): Kt",
+        "(): Kg",
+        ": Kt",
+        ": Kg",
+        ": Km",
+        ": Ki",
+        ": Ks",
     ];
 
     fn texts(target: For, write: fn(&mut Source, For) -> String) -> Vec<String> {
@@ -950,6 +986,153 @@ mod front {
         };
         assert_eq!(unwritten(For::Ir { strict: false }), [""; 0]);
         assert_eq!(unwritten(For::Rust), [""; 0]);
+    }
+
+    /// What a text's maps are in its IR (LOWERING.md, "Reach"), and what
+    /// names them.
+    const MAPS: [&str; 13] = [
+        "a `type interface`",
+        "a child of a value's map",
+        "a cycle of generics",
+        "a generic keyed by its parameter",
+        "a generic that names itself",
+        "a map a value is",
+        "a map in a namespace",
+        "a map that extends a map",
+        "a map that is a class",
+        "a parameter's argument in a parent",
+        "a parameter's argument in a signature",
+        "a property of a map, a value",
+        "an index of a generic of a cycle",
+    ];
+
+    /// The texts lower to a `type interface`, and to each way a map is
+    /// one or isn't: keyed and a value too, extending a map and a
+    /// dictionary a value is, a class, in a namespace, the argument of a
+    /// generic that keys its parameter, in a parent and in a signature,
+    /// and of one of a cycle of generics, which key each other.
+    #[test]
+    fn maps_are_reached_each_way() {
+        use std::collections::BTreeSet;
+        use ts_gen_abi::ir::{Bound, Class, ClassKind, Decl, Member, Type};
+        use ts_gen_fuzz::oracle::front::lower;
+        type Found<'a> = (Vec<(bool, &'a Class)>, Vec<&'a Member>);
+        fn declared<'a>(items: &'a [Decl], nested: bool, out: &mut Found<'a>) {
+            for d in items {
+                match d {
+                    Decl::Class(c) => out.0.push((nested, c)),
+                    Decl::Member(m) => out.1.push(m),
+                    Decl::Namespace(n) => declared(&n.items, true, out),
+                    _ => {}
+                }
+            }
+        }
+        fn types(m: &Member) -> impl Iterator<Item = &Type> {
+            m.params.iter().map(|p| &p.ty).chain([&m.result])
+        }
+        let mut reached = BTreeSet::new();
+        for text in texts(For::Ir { strict: false }, dts::file) {
+            let ir = lower(&text, false).unwrap_or_else(|f| panic!("{}\n{text}", f.message));
+            let mut found = (Vec::new(), Vec::new());
+            declared(&ir.items, false, &mut found);
+            let (classes, free) = found;
+            // Each declaration of a text has a name of its own.
+            let class = |t: &Type| {
+                let Type::Named(r) = t else { return None };
+                let name = r.path.segments.last()?;
+                classes.iter().find(|(_, c)| c.name == *name)
+            };
+            let parameter = |c: &Class, t: &Type| matches!(t, Type::Named(r) if r.path.segments == [c.tparams[0].name.as_str()]);
+            // The generics that name each other at their own parameter.
+            let generics: Vec<&Class> = classes.iter().map(|(_, c)| *c).collect();
+            let generics: Vec<&Class> = generics
+                .into_iter()
+                .filter(|c| c.tparams.len() == 1)
+                .collect();
+            let mut names: Vec<Vec<bool>> = Vec::new();
+            for g in &generics {
+                let mut row = vec![false; generics.len()];
+                for t in g.members.iter().flat_map(types) {
+                    t.walk(&mut |t| {
+                        let Type::Named(r) = t else { return };
+                        let at = generics
+                            .iter()
+                            .position(|h| Some(&h.name) == r.path.segments.last());
+                        if let Some(at) = at.filter(|_| r.args.iter().any(|arg| parameter(g, arg)))
+                        {
+                            row[at] = true;
+                        }
+                    });
+                }
+                names.push(row);
+            }
+            for i in 0..generics.len() {
+                reached.extend(names[i][i].then_some("a generic that names itself"));
+                let cycle = (0..generics.len()).any(|j| j != i && names[i][j] && names[j][i]);
+                reached.extend(cycle.then_some("a cycle of generics"));
+            }
+            let methods = classes
+                .iter()
+                .flat_map(|(_, c)| c.members.iter().map(move |m| (Some(*c), m)));
+            for (owner, m) in methods.chain(free.iter().map(|m| (None, *m))) {
+                let own = |t: &Type| owner.is_some_and(|c| c.tparams.len() == 1 && parameter(c, t));
+                for p in &m.tparams {
+                    let Some(Bound::KeyOf(map)) = &p.bound else {
+                        continue;
+                    };
+                    reached.extend(own(map).then_some("a generic keyed by its parameter"));
+                    if let Some((_, c)) = class(map) {
+                        let value = !c.type_level && c.kind == ClassKind::Interface;
+                        let variable =
+                            |m: &&Member| class(&m.result).is_some_and(|(_, v)| v.name == c.name);
+                        if value && free.iter().any(variable) {
+                            reached.insert("a map a value is");
+                        }
+                        reached.extend(
+                            (c.kind == ClassKind::Class).then_some("a map that is a class"),
+                        );
+                    }
+                }
+                for t in types(m) {
+                    t.walk(&mut |t| match t {
+                        Type::Index(map, ..) => {
+                            let Type::Named(r) = &**map else { return };
+                            let cycle = class(map).is_some() && r.args.iter().any(own);
+                            reached.extend(cycle.then_some("an index of a generic of a cycle"));
+                        }
+                        Type::Named(r) => {
+                            let map = |arg: &Type| class(arg).is_some_and(|(_, c)| c.type_level);
+                            let way = "a parameter's argument in a signature";
+                            reached.extend(r.args.iter().any(map).then_some(way));
+                        }
+                        _ => {}
+                    });
+                }
+            }
+            for (nested, c) in &classes {
+                let level = |t: &Type| class(t).map(|(_, c)| c.type_level);
+                if !c.type_level {
+                    let args = c.extends.iter().flat_map(|parent| &parent.args);
+                    let map = args.clone().any(|arg| level(arg) == Some(true));
+                    reached.extend(map.then_some("a parameter's argument in a parent"));
+                    continue;
+                }
+                reached.insert("a `type interface`");
+                reached.extend(nested.then_some("a map in a namespace"));
+                for m in &c.members {
+                    let value = level(&m.result) == Some(false);
+                    reached.extend(value.then_some("a property of a map, a value"));
+                }
+                for parent in &c.extends {
+                    reached.insert(match level(&Type::Named(parent.clone())) {
+                        Some(true) => "a map that extends a map",
+                        _ => "a child of a value's map",
+                    });
+                }
+            }
+        }
+        let reached: Vec<&str> = reached.into_iter().collect();
+        assert_eq!(reached, MAPS);
     }
 
     /// Most sibling members are written, for each stage: a gap leaves

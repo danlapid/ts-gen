@@ -9,6 +9,10 @@
 //! are results, and a type parameter is named only where it's in scope.
 //! Names are numbered across the whole text, so a member is found by its
 //! name alone.
+//!
+//! The keyed shapes (`K extends keyof M`, LOWERING.md, "Reach") are the
+//! one place a declaration is read before it's written: a map is put
+//! before what keys it or after, as TypeScript reads either.
 
 use std::fmt::{self, Write as _};
 
@@ -425,6 +429,8 @@ pub struct Dts<'s, 'a> {
     /// The declarations that take no argument, and whether each is a
     /// class, which a later one extends.
     parents: Vec<(String, bool)>,
+    /// The maps declared for a keyed shape, which a later one names too.
+    maps: Vec<Keyed>,
 }
 
 struct Owner {
@@ -436,12 +442,20 @@ struct Owner {
 
 /// A whole `.d.ts`.
 pub fn file(src: &mut Source, target: For) -> String {
+    reordered(src, target).0
+}
+
+/// A whole `.d.ts`, and the same declarations in the reverse order, which
+/// TypeScript reads the same.
+pub fn reordered(src: &mut Source, target: For) -> (String, String) {
     let mut g = Dts::new(src, target);
     for _ in 0..1 + g.src.count(4) {
         let d = g.decl();
         g.push(d);
     }
-    g.finish()
+    g.keyed(g.seen(0, [0; 3]), g.items.len());
+    let reversed = g.reversed();
+    (g.finish(), reversed)
 }
 
 /// A whole `.d.ts` that states features (LOWERING.md, "Features"): a
@@ -463,6 +477,7 @@ pub fn featured(src: &mut Source, target: For) -> String {
         let d = g.decl();
         g.push(d);
     }
+    g.keyed(g.seen(0, [0; 3]), g.items.len());
     g.finish()
 }
 
@@ -475,13 +490,30 @@ pub fn grown(src: &mut Source, target: For, extend: bool) -> (String, String) {
         let d = g.decl();
         g.push(d);
     }
-    let base = g.items.len();
+    let (mut base, seen) = (g.items.len(), g.seen(0, [0; 3]));
     for _ in 0..1 + g.src.count(2) {
         let d = match extend {
             true => g.extension(),
             false => g.decl(),
         };
         g.push(d);
+    }
+    // The keyed shapes of each part, drawn after both. The first is over
+    // what it declares, and the second keys only what is added: a
+    // dictionary of the first that nothing reached is kept whole, and
+    // keyed it would be a `type interface`, without its members' names.
+    // So would `Record`, the bound of a generic nothing reached, which
+    // the second part's generics don't have.
+    if !extend {
+        let later = g.classes.split_off(seen.classes);
+        base = g.keyed(seen, base);
+        g.classes.extend(later);
+        let added = [seen.dicts, seen.classes, g.maps.len()];
+        let added = Seen {
+            bounded: false,
+            ..g.seen(base, added)
+        };
+        g.keyed(added, g.items.len());
     }
     (g.text(base), g.text(g.items.len()))
 }
@@ -509,6 +541,7 @@ impl<'s, 'a> Dts<'s, 'a> {
             features: 0,
             base_docs: Default::default(),
             parents: Vec::new(),
+            maps: Vec::new(),
         }
     }
 
@@ -526,16 +559,32 @@ impl<'s, 'a> Dts<'s, 'a> {
 
     /// The text of the first `upto` declarations.
     fn text(&self, upto: usize) -> String {
-        let [a, docs @ ..] = &self.base_docs;
-        let mut out = format!("{a}declare class A {{}}\n");
-        for ((used, (_, decl)), doc) in self.base.iter().zip(BASE).zip(docs) {
-            if *used {
-                let _ = writeln!(out, "{doc}{decl}");
-            }
-        }
+        let mut out = self.head().concat();
         for item in &self.items[..upto] {
             let _ = writeln!(out, "{item}");
         }
+        out
+    }
+
+    /// `A` and the base declarations the text names, a line each.
+    fn head(&self) -> Vec<String> {
+        let [a, docs @ ..] = &self.base_docs;
+        let mut out = vec![format!("{a}declare class A {{}}\n")];
+        for ((used, (_, decl)), doc) in self.base.iter().zip(BASE).zip(docs) {
+            if *used {
+                out.push(format!("{doc}{decl}\n"));
+            }
+        }
+        out
+    }
+
+    /// The text with its declarations in the reverse order, `A` last.
+    fn reversed(&self) -> String {
+        let mut out = String::new();
+        for item in self.items.iter().rev() {
+            let _ = writeln!(out, "{item}");
+        }
+        out.extend(self.head().into_iter().rev());
         out
     }
 
@@ -1259,6 +1308,402 @@ impl<'s, 'a> Dts<'s, 'a> {
         };
         let doc = self.spare_fails(spare);
         format!("{doc}get {name}(): {get};\nset {name}(value: {set});")
+    }
+}
+
+/// What of a text a keyed shape may name, and where its declarations go.
+#[derive(Clone, Copy)]
+struct Seen {
+    /// The first declaration it is put after.
+    from: usize,
+    /// How many of the text's dictionaries and classes it names.
+    dicts: usize,
+    classes: usize,
+    /// The first dictionary, class and map of this section's that it
+    /// keys. What is before them it names as a value alone.
+    keyed: [usize; 3],
+    /// Whether a generic's type parameter has a bound.
+    bounded: bool,
+}
+
+/// A map, as the type a `keyof` and an index read.
+#[derive(Clone)]
+pub(crate) struct Keyed {
+    ty: String,
+    /// Its properties, its parents' too, each as whether it's optional
+    /// and its type: those of a dictionary or of a map declared for a
+    /// keyed shape. A type parameter has none, and a class's aren't
+    /// known.
+    pub(crate) props: Option<Vec<(bool, Ty)>>,
+}
+
+impl Keyed {
+    /// A generic's type parameter, or a generic at it.
+    fn open(ty: String) -> Keyed {
+        let props = Some(Vec::new());
+        Keyed { ty, props }
+    }
+}
+
+/// A generic's type parameter that its members key, with its bound: an
+/// open map of any value, of `A`, or none, under which the producer reads
+/// no key.
+const BOUNDS: &[&str] = &[
+    "M extends Record<string, any>",
+    "M extends Record<string, A>",
+    "M",
+];
+
+/// `head { members }`, each member's lines indented.
+fn block(head: String, members: &[String]) -> String {
+    let mut out = format!("{head} {{\n");
+    for line in members.iter().flat_map(|m| m.lines()) {
+        let _ = writeln!(out, "  {line}");
+    }
+    out.push('}');
+    out
+}
+
+/// The keyed shapes (LOWERING.md, "Type parameters" and "Reach"): a type
+/// parameter `K extends keyof M`, and `M[K]` where a value of the map's
+/// crosses. They are drawn after everything else a text has and declare
+/// names of their own, so the rest of the text is what its bytes wrote
+/// before, with these among it.
+impl Dts<'_, '_> {
+    /// What the text declares so far, for the shapes put from `from` on,
+    /// which key what is declared from `keyed` on.
+    fn seen(&self, from: usize, keyed: [usize; 3]) -> Seen {
+        Seen {
+            from,
+            dicts: self.dicts.len(),
+            classes: self.classes.len(),
+            keyed,
+            bounded: true,
+        }
+    }
+
+    /// Up to three keyed shapes, each of its declarations put somewhere
+    /// among those of `seen.from..to`: a map before what keys it or after,
+    /// and a generic before one that names it or after. Gives `to`, past
+    /// what was put.
+    fn keyed(&mut self, seen: Seen, mut to: usize) -> usize {
+        for _ in 0..self.src.count(3) {
+            let mut out = Vec::new();
+            match self.src.below(4) {
+                0 => self.keyed_function(seen, &mut out),
+                1 => self.keyed_owner(seen, &mut out),
+                2 => self.keyed_generic(seen, &mut out),
+                _ => self.keyed_cycle(seen, &mut out),
+            }
+            for decl in out {
+                let at = to - self.src.below(to - seen.from + 1);
+                self.items.insert(at, decl);
+                to += 1;
+            }
+        }
+        to
+    }
+
+    /// A map: one declared for this, alone or extending another, one a
+    /// shape before this declared, or a dictionary, a class or an
+    /// interface of the text, which its other declarations name as a
+    /// value or don't.
+    fn map(&mut self, seen: Seen, out: &mut Vec<String>) -> Keyed {
+        let [_, classes, maps] = seen.keyed;
+        match self.src.below(8) {
+            2 | 3 => self.dictionary(seen, out),
+            4 if maps < self.maps.len() => {
+                self.maps[maps + self.src.below(self.maps.len() - maps)].clone()
+            }
+            5 => {
+                let parent = match self.src.below(3) {
+                    1 => self.dictionary(seen, out),
+                    2 if maps < self.maps.len() => {
+                        self.maps[maps + self.src.below(self.maps.len() - maps)].clone()
+                    }
+                    _ => self.declare_map(seen, out, None),
+                };
+                self.declare_map(seen, out, Some(parent))
+            }
+            6 if classes < seen.classes => {
+                let at = classes + self.src.below(seen.classes - classes);
+                let (name, generic) = self.classes[at].clone();
+                let ty = match generic {
+                    true => format!("{name}<A>"),
+                    false => name,
+                };
+                Keyed { ty, props: None }
+            }
+            _ => self.declare_map(seen, out, None),
+        }
+    }
+
+    /// A dictionary the text declares, the base one too, as a map.
+    fn dictionary(&mut self, seen: Seen, out: &mut Vec<String>) -> Keyed {
+        let [dicts, ..] = seen.keyed;
+        if dicts >= seen.dicts {
+            return self.declare_map(seen, out, None);
+        }
+        let i = dicts + self.src.below(seen.dicts - dicts);
+        if i == 0 {
+            self.base("D");
+        }
+        let props = self.dicts[i].props.iter();
+        Keyed {
+            ty: self.dicts[i].name.clone(),
+            props: Some(props.map(|p| (p.optional, p.ty.clone())).collect()),
+        }
+    }
+
+    /// `interface Km1 { e2: A; }`, `interface Km1 extends P { .. }`, or
+    /// `type Km1 = { .. };`, an alias the producer reads as an interface:
+    /// a map nothing else of the text names. Its properties have names of
+    /// their own, so one that extends another redeclares none.
+    fn declare_map(&mut self, seen: Seen, out: &mut Vec<String>, parent: Option<Keyed>) -> Keyed {
+        let parent = parent.filter(|p| !gaps::parent_unread(self, p));
+        let name = self.fresh("Km");
+        let inherited = parent.as_ref().and_then(|p| p.props.clone());
+        let mut props = inherited.unwrap_or_default();
+        let mut own = Vec::new();
+        for _ in 0..1 + self.src.count(2) {
+            let prop = self.fresh("e");
+            // One that is no identifier, which a key's variant is named for.
+            let prop = match self.src.chance(24) {
+                true => format!("\"{prop}-x\""),
+                false => prop,
+            };
+            let optional = self.src.chance(40);
+            let ty = self.map_value(seen);
+            let mark = if optional { "?" } else { "" };
+            own.push(format!("{prop}{mark}: {ty};"));
+            props.push((optional, ty));
+        }
+        let (doc, own) = (self.comment(Vec::new()), own.join(" "));
+        out.push(match parent {
+            Some(parent) => {
+                format!("{doc}interface {name} extends {} {{ {own} }}", parent.ty)
+            }
+            None if self.src.chance(48) => format!("{doc}type {name} = {{ {own} }};"),
+            None => format!("{doc}interface {name} {{ {own} }}"),
+        });
+        let props = Some(props);
+        self.maps.push(Keyed { ty: name, props });
+        self.maps.last().unwrap().clone()
+    }
+
+    /// The type of a map's property: what an index of the map reads.
+    fn map_value(&mut self, seen: Seen) -> Ty {
+        let a = || Ty::named("A");
+        match self.src.below(10) {
+            2 => Ty::Word(self.src.pick(PRIMITIVES)),
+            3 => Ty::named(&self.base("B")),
+            4 => a().or(&[NULL]),
+            5 => a().or(&[UNDEFINED]),
+            6 => Ty::apply(&self.base("Holder"), a()),
+            // A dictionary of the text, which is a value where the map is
+            // indexed.
+            7 => {
+                let i = self.src.below(seen.dicts);
+                if i == 0 {
+                    self.base("D");
+                }
+                Ty::named(&self.dicts[i].name)
+            }
+            8 => {
+                let param = Param {
+                    name: "a".into(),
+                    optional: false,
+                    rest: false,
+                    ty: a(),
+                };
+                Ty::Fn(vec![param], Box::new(Ty::Word("void")))
+            }
+            9 => Ty::Word("any"),
+            _ => a(),
+        }
+    }
+
+    /// `<K extends keyof M>(key: K): void`, and what reads `M[K]`: a
+    /// callback's parameter, a parameter, an optional one at times, and
+    /// the result, each or none.
+    fn keyed_signature(&mut self, map: &Keyed) -> String {
+        let reads = self.src.below(8);
+        let reads = match gaps::lookup_unread(self, map) {
+            true => 0,
+            false => reads,
+        };
+        let lookup = format!("{}[K]", map.ty);
+        let mut params = vec!["key: K".to_string()];
+        if reads & 2 != 0 {
+            params.push(format!("cb: (e: {lookup}) => void"));
+        }
+        let (plain, optional) = (self.src.below(16), self.src.chance(48));
+        if reads & 1 != 0 && !gaps::lookup_unbound(self, map) {
+            let optional = if optional { "?" } else { "" };
+            params.push(format!("value{optional}: {lookup}"));
+        }
+        let result = match (reads & 4 != 0, plain) {
+            (false, plain) => ["void", "boolean"][plain % 2].to_string(),
+            (true, 13) => format!("Promise<{lookup}>"),
+            (true, 14) => format!("{lookup} | undefined"),
+            (true, 15) => format!("{lookup}[]"),
+            (true, _) => lookup,
+        };
+        let params = params.join(", ");
+        format!("<K extends keyof {}>({params}): {result}", map.ty)
+    }
+
+    /// At times, a variable of `map`'s type: the map is a value too.
+    fn valued(&mut self, map: &Keyed, out: &mut Vec<String>) {
+        if self.src.chance(48) {
+            let name = self.member("w");
+            out.push(format!("declare var {name}: {};", map.ty));
+        }
+    }
+
+    /// `declare function g1<K extends keyof M>(key: K): M[K];`.
+    fn keyed_function(&mut self, seen: Seen, out: &mut Vec<String>) {
+        let map = self.map(seen, out);
+        let name = self.member("g");
+        let signature = self.keyed_signature(&map);
+        out.push(format!("{}declare function {name}{signature};", self.doc()));
+        self.valued(&map, out);
+    }
+
+    /// A class or an interface whose methods are keyed. An interface is
+    /// no root, so nothing reaches its maps unless a variable is of it.
+    fn keyed_owner(&mut self, seen: Seen, out: &mut Vec<String>) {
+        let class = self.src.flip();
+        let name = self.fresh(if class { "Kc" } else { "Ki" });
+        let mut members = Vec::new();
+        for _ in 0..1 + self.src.count(2) {
+            let map = self.map(seen, out);
+            let modifiers = match class && self.src.chance(32) {
+                true => "static ",
+                false => "",
+            };
+            let method = self.member("n");
+            let signature = self.keyed_signature(&map);
+            members.push(format!("{}{modifiers}{method}{signature};", self.doc()));
+            self.valued(&map, out);
+        }
+        let doc = self.comment(Vec::new());
+        let head = if class { "declare class" } else { "interface" };
+        out.push(block(format!("{doc}{head} {name}"), &members));
+        if !class && self.src.flip() {
+            let variable = self.member("w");
+            out.push(format!("declare var {variable}: {name};"));
+        }
+    }
+
+    /// The members of a generic over `M` that key it, hold it or name
+    /// `others`, the generics of its cycle, at it: each a property of
+    /// `G<M>`, or a method keyed by `G<M>`'s members.
+    fn generic_members(&mut self, others: &[String]) -> Vec<String> {
+        let own = Keyed::open("M".into());
+        let mut members = Vec::new();
+        for _ in 0..self.src.count(3) {
+            let other = match others.is_empty() {
+                true => own.clone(),
+                false => Keyed::open(format!("{}<M>", self.src.pick(others))),
+            };
+            let name = self.member("q");
+            members.push(match self.src.below(5) {
+                0 | 1 => format!("{}{name}{};", self.doc(), self.keyed_signature(&own)),
+                2 => format!("{}{name}{};", self.doc(), self.keyed_signature(&other)),
+                3 => format!("{name}: {};", other.ty),
+                // A parameter a member holds is a value.
+                _ => format!("{name}: M;"),
+            });
+        }
+        members
+    }
+
+    /// A generic's type parameter, with its bound.
+    fn bound(&mut self, seen: Seen) -> &'static str {
+        let bound = *self.src.pick(BOUNDS);
+        match seen.bounded {
+            true => bound,
+            false => "M",
+        }
+    }
+
+    /// A generic class or interface whose type parameter its methods
+    /// key, and what names it at a map.
+    fn keyed_generic(&mut self, seen: Seen, out: &mut Vec<String>) {
+        let class = self.src.flip();
+        let name = self.fresh("Kt");
+        let bound = self.bound(seen);
+        let method = self.member("q");
+        let signature = self.keyed_signature(&Keyed::open("M".into()));
+        let mut members = vec![format!("{}{method}{signature};", self.doc())];
+        // It names itself, at times.
+        let others = match self.src.chance(64) {
+            true => vec![name.clone()],
+            false => Vec::new(),
+        };
+        members.extend(self.generic_members(&others));
+        let doc = self.comment(Vec::new());
+        let head = if class { "declare class" } else { "interface" };
+        out.push(block(format!("{doc}{head} {name}<{bound}>"), &members));
+        self.applied(&name, class, seen, out);
+    }
+
+    /// A cycle of one to three generics, each a class or an interface
+    /// with a property of the next at its own parameter, and members
+    /// that key the parameter or another of the cycle at it.
+    fn keyed_cycle(&mut self, seen: Seen, out: &mut Vec<String>) {
+        let n = 1 + self.src.below(3);
+        let bound = self.bound(seen);
+        let classes: Vec<bool> = (0..n).map(|_| self.src.chance(64)).collect();
+        let names: Vec<String> = (0..n).map(|_| self.fresh("Kg")).collect();
+        for i in 0..n {
+            let link = self.member("q");
+            let mut members = vec![format!("{link}: {}<M>;", names[(i + 1) % n])];
+            members.extend(self.generic_members(&names));
+            let doc = self.comment(Vec::new());
+            let head = if classes[i] {
+                "declare class"
+            } else {
+                "interface"
+            };
+            out.push(block(
+                format!("{doc}{head} {}<{bound}>", names[i]),
+                &members,
+            ));
+        }
+        let i = self.src.below(n);
+        self.applied(&names[i], classes[i], seen, out);
+    }
+
+    /// What names `generic` at a map, up to twice, or nothing: a
+    /// variable of it, a declaration that extends it, a function that
+    /// returns it.
+    fn applied(&mut self, generic: &str, class: bool, seen: Seen, out: &mut Vec<String>) {
+        for _ in 0..self.src.count(2) {
+            let map = self.map(seen, out);
+            let at = format!("{generic}<{}>", map.ty);
+            match self.src.below(3) {
+                0 => {
+                    let name = self.member("w");
+                    out.push(format!("declare const {name}: {at};"));
+                }
+                1 => {
+                    let (name, doc) = (self.fresh("Ks"), self.comment(Vec::new()));
+                    let head = if class { "declare class" } else { "interface" };
+                    out.push(format!("{doc}{head} {name} extends {at} {{}}"));
+                    if !class && self.src.flip() {
+                        let variable = self.member("w");
+                        out.push(format!("declare var {variable}: {name};"));
+                    }
+                }
+                _ => {
+                    let name = self.member("g");
+                    out.push(format!("{}declare function {name}(): {at};", self.doc()));
+                }
+            }
+            self.valued(&map, out);
+        }
     }
 }
 
