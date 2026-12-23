@@ -11542,3 +11542,36 @@ fn a_function_type_in_its_own_bound_is_read_once() {
     )));
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
 }
+
+#[test]
+fn a_nested_inline_type_carries_the_type_parameters_it_names() {
+    let nested = ir("declare class Store<T> { nested(): { data: { value: T } }; }");
+    assert_lines(
+        &nested,
+        &[
+            "  nested(): StoreNestedReturn<T> throws;",
+            "interface StoreNestedReturn<T> {",
+            "  get data(): StoreNestedReturnData<T>;",
+            "interface StoreNestedReturnData<T> {",
+        ],
+    );
+    let parent = ir("interface Options<T> { initial: T; name: string }
+         declare class Store<T> { opts(o: Options<T> & { extra: string }): void; }");
+    assert_lines(
+        &parent,
+        &[
+            "  opts(o: StoreO<T>) throws;",
+            "interface StoreO<T> extends Options<T> {",
+        ],
+    );
+    let arms = ir("declare class Store<T> { opts(o: { a: { init: T | (() => T) } }): void; }");
+    assert_lines(
+        &arms,
+        &[
+            "  opts(o: StoreO<T>) throws;",
+            "interface StoreO<T> {",
+            "  get a(): StoreOA<T>;",
+            "interface StoreOA<T> {",
+        ],
+    );
+}

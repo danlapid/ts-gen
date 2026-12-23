@@ -1379,9 +1379,13 @@ is treated as if the user had written `interface CursorNextReturn<T>
 name takes a `Return` segment after the method's.
 Enclosing type parameters that the literal mentions become the hoisted
 interface's own parameters, instantiated at the reference, so its
-members bind them. A free function's literals are named for the
-function: `declare function free(o: { x: number }): { y: string }` is
-`free(o: FreeO): FreeReturn`.
+members bind them: those a literal nested in one of its properties
+mentions (`nested(): { data: { value: T } }` is `CursorNestedReturn<T>`
+with `data: CursorNestedReturnData<T>`), and those of the named parts
+of an intersection, which the interface extends (`o: Options<T> & {
+extra: string }` is `interface CursorO<T> extends Options<T>`).
+A free function's literals are named for the function: `declare function
+free(o: { x: number }): { y: string }` is `free(o: FreeO): FreeReturn`.
 
 ### Type-alias position
 
