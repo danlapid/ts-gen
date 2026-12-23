@@ -57,10 +57,13 @@ workers/                       # the Workers runtime, as `@cloudflare/workers-ty
 ├── workers-types.patch        # what the vendored file corrects of upstream's
 ├── features.d.ts              # the feature of each API, a `--annotate` side file of `@tw-feature` tags
 ├── workers.d.ts               # the `//! @ts-gen` flags `workers.tw` is lowered under
-└── workers.tw                 # `index.d.ts` lowered against std by `tests/workers.rs`, under the
+├── workers.tw                 # `index.d.ts` lowered against std by `tests/workers.rs`, under the
                                #   features of `features.d.ts` and headed by
                                #   `--experimental-generic-mono`: the corpus check compiles its Rust,
                                #   as headed and gated on each feature, and `workers_types.rs` runs it
+├── workers.rs                 # the Rust of `workers.tw` as headed, gated on its features: the
+│                              #   generator's output on a real file, held by its snapshot test
+└── workers.toml               # the `[features]` table of `workers.rs`
 
 wasm-bindgen/                  # the `ts-gen-wasm-bindgen` crate: IR → Rust source, a transformer
 ├── src/                       #   over the IR's AST and scope analysis; depends on `ts-gen-abi` alone
@@ -213,8 +216,8 @@ Four layers:
      fails the test, as does a write of what has no setter.
    * The workers' (`cargo test -p ts-gen --test workers`):
      `workers/workers.d.ts` is lowered as a fixture is, into
-     `workers/workers.tw`, the whole of `@cloudflare/workers-types`,
-     whose Rust no snapshot holds. Its header exports the globals of
+     `workers/workers.tw`, the whole of `@cloudflare/workers-types`.
+     Its header exports the globals of
      `index.d.ts` and each module it declares, under
      `--experimental-generic-mono`, which every binding of it is
      generated with. `workers/features.d.ts`
@@ -231,6 +234,10 @@ Four layers:
      `wasm-bindgen/tests/snapshot.rs` (`default`, and `mono` for
      `--experimental-generic-mono --fallible`) into
      `tests/snapshots/<name>/`. It reads no `.d.ts`.
+     `workers/workers.tw` is rendered once, as it is headed and under
+     `--cargo-features`, into `workers/workers.rs` and the
+     `workers/workers.toml` of its features: the generator's output on
+     the whole of a real declaration file, where a change to it is read.
 
    Re-bless with `just test-overwrite`, which blesses `dom/dom.tw`,
    `workers/workers.tw`, the IRs and then what is generated from them.

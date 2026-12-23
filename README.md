@@ -307,7 +307,8 @@ feature of each API stated, by the side file `workers/features.d.ts`: a
 binding a Worker has by its configuration (`kv`, `r2`, `d1`, `ai`) or a
 module it imports, and none for what every Worker's global scope has.
 It is headed by `--experimental-generic-mono`, the generics its bindings
-are checked and run with.
+are checked and run with, and `workers/workers.rs` is the Rust generated
+from it, gated on those features.
 
 Keep `T | null | undefined` three-state. By default a return, awaited value or
 getter admitting `null`, `undefined` or both reads as `Option<T>`, and a
