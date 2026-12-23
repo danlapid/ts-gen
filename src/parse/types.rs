@@ -162,45 +162,25 @@ pub(crate) fn convert_ts_type_with_arena(
                         "Inline object types other than properties alone or one index signature are not supported, reading as an untyped value",
                     );
                 }
-                for member in &lit.members {
-                    note_member(member, scope, scopes);
-                }
                 TypeRef::Object
             })
         }
 
         // === Constructor type ===
-        TSType::TSConstructorType(ctor) => {
+        TSType::TSConstructorType(_) => {
             diag.warn("Constructor types are not supported, reading as an untyped value");
-            let type_parameters = ctor.type_parameters.as_deref();
-            let result = Some(&*ctor.return_type);
-            note_signature(type_parameters, None, Some(&ctor.params), result, scope, scopes);
             TypeRef::Any
         }
 
         // === Conditional types, mapped types, template literals, etc. ===
-        TSType::TSConditionalType(cond) => {
+        TSType::TSConditionalType(_) => {
             diag.warn("Conditional types are not supported, reading as an untyped value");
-            let written = [
-                &cond.check_type,
-                &cond.extends_type,
-                &cond.true_type,
-                &cond.false_type,
-            ];
-            note(written, scope, scopes);
             TypeRef::Unresolved("conditional type".to_string())
         }
         TSType::TSMappedType(mapped) => {
             // An `as` clause remaps keys, which evaluation doesn't follow.
             if mapped.name_type.is_some() {
                 diag.warn("Mapped types with an `as` clause are not supported, reading as an untyped value");
-                let written = [
-                    Some(&mapped.constraint),
-                    mapped.name_type.as_ref(),
-                    mapped.type_annotation.as_ref(),
-                ];
-                let written = written.into_iter().flatten();
-                note(written, scope, scopes);
                 return TypeRef::Unresolved("mapped type".to_string());
             }
             let modifier = |m: Option<TSMappedTypeModifierOperator>| match m {
@@ -258,9 +238,8 @@ pub(crate) fn convert_ts_type_with_arena(
             };
             TypeRef::IndexedAccess(Box::new(object), Box::new(index))
         }
-        TSType::TSInferType(infer) => {
+        TSType::TSInferType(_) => {
             diag.warn("Infer types are not supported, reading as an untyped value");
-            note(&infer.type_parameter.constraint, scope, scopes);
             TypeRef::Unresolved("infer type".to_string())
         }
         TSType::TSTypeOperatorType(op) => {
@@ -273,32 +252,13 @@ pub(crate) fn convert_ts_type_with_arena(
                 )),
             }
         }
-        // What it narrows to is a value's where it holds.
-        TSType::TSTypePredicate(predicate) => {
-            let written = predicate.type_annotation.iter().map(|ann| &ann.type_annotation);
-            note(written, scope, scopes);
-            TypeRef::Boolean
-        }
-        // The query names a value, and its arguments are types.
-        TSType::TSTypeQuery(query) => {
+        TSType::TSTypePredicate(_) => TypeRef::Boolean,
+        TSType::TSTypeQuery(_) => {
             diag.warn("typeof type queries are not supported, reading as an untyped value");
-            // `typeof import("m").f<T>` has its arguments on the import.
-            let imported = match &query.expr_name {
-                TSTypeQueryExprName::TSImportType(import) => import.type_arguments.as_ref(),
-                _ => None,
-            };
-            let written = query
-                .type_arguments
-                .iter()
-                .chain(imported)
-                .flat_map(|args| &args.params);
-            note(written, scope, scopes);
             TypeRef::Unresolved("typeof query".to_string())
         }
-        TSType::TSImportType(import) => {
+        TSType::TSImportType(_) => {
             diag.warn("Import types are not supported, reading as an untyped value");
-            let written = import.type_arguments.iter().flat_map(|args| &args.params);
-            note(written, scope, scopes);
             TypeRef::Unresolved("import type".to_string())
         }
         TSType::TSThisType(_) => TypeRef::Unresolved("this".to_string()),
@@ -580,11 +540,6 @@ fn object_props(
             let prop = match member {
                 TSSignature::TSPropertySignature(prop) => prop,
                 TSSignature::TSMethodSignature(method) => {
-                    // A function type has no type parameters and no
-                    // `this`.
-                    let own = method.type_parameters.as_deref();
-                    let this = method.this_param.as_deref();
-                    note_signature(own, this, None, None, scope, scopes);
                     return Some(crate::ir::ObjectProp {
                         name: inline_prop_name(member)?,
                         type_ref: TypeRef::Function(crate::ir::FunctionSig {
@@ -611,7 +566,7 @@ fn object_props(
                         optional: true,
                         readonly: false,
                         doc: prop_doc(docs, method.span.start),
-                    });
+                    })
                 }
                 _ => return None,
             };
@@ -708,7 +663,6 @@ fn convert_function_type(
     function_sig(
         func.type_parameters.as_ref(),
         &func.params,
-        func.this_param.as_deref(),
         Some(&func.return_type),
         scope,
         scopes,
@@ -744,7 +698,6 @@ pub(crate) fn convert_call_signature(
     function_sig(
         None,
         &call.params,
-        call.this_param.as_deref(),
         call.return_type.as_deref(),
         scope,
         scopes,
@@ -753,174 +706,18 @@ pub(crate) fn convert_call_signature(
     )
 }
 
-/// Notes the types `written` in a type or a member that is read without
-/// them, as they are in `scope` (`ScopeArena::unstated`): converted
-/// apart, so they warn of nothing and note nothing of the signature they
-/// are written in. The type that is read holds nothing of them.
-pub(crate) fn note<'a, 'b: 'a>(
-    written: impl IntoIterator<Item = &'a TSType<'b>>,
-    scope: ScopeId,
-    scopes: &mut ScopeArena,
-) {
-    if scopes.notes_nothing() {
-        return;
-    }
-    let apart = scopes.create_child(scope);
-    let mut quiet = DiagnosticCollector::new();
-    let written = written.into_iter();
-    let held = written.map(|t| convert_ts_type_with_arena(t, apart, scopes, &mut quiet, None));
-    let held: Vec<TypeRef> = held.collect();
-    scopes.note_unstated(scope, held);
-}
-
-/// The bounds and defaults `type_parameters` are written with.
-fn bounds<'a, 'b>(
-    type_parameters: Option<&'a TSTypeParameterDeclaration<'b>>,
-) -> impl Iterator<Item = &'a TSType<'b>> {
-    let params = type_parameters.into_iter().flat_map(|decl| &decl.params);
-    params.flat_map(|p| p.constraint.iter().chain(&p.default))
-}
-
-/// Notes what the bounds and defaults of `type_parameters`, bound in
-/// `scope`, are read without, and nothing of the types themselves:
-/// they are converted with no scope, and read where the parameters are.
-pub(crate) fn note_bounds(
-    type_parameters: Option<&TSTypeParameterDeclaration<'_>>,
-    scope: ScopeId,
-    scopes: &mut ScopeArena,
-) {
-    if scopes.notes_nothing() || bounds(type_parameters).next().is_none() {
-        return;
-    }
-    let apart = scopes.create_child(scope);
-    let mut quiet = DiagnosticCollector::new();
-    for written in bounds(type_parameters) {
-        convert_ts_type_with_arena(written, apart, scopes, &mut quiet, None);
-    }
-}
-
-/// [`note`], of what a signature is written with and read without: the
-/// bounds and defaults of `type_parameters`, the type of `this`, those of
-/// `params` and `result`, each where it is given. The type parameters
-/// are the signature's own, in a scope of theirs.
-pub(crate) fn note_signature<'a, 'b: 'a>(
-    type_parameters: Option<&'a TSTypeParameterDeclaration<'b>>,
-    this: Option<&'a TSThisParameter<'b>>,
-    params: Option<&'a FormalParameters<'b>>,
-    result: Option<&'a TSTypeAnnotation<'b>>,
-    scope: ScopeId,
-    scopes: &mut ScopeArena,
-) {
-    if scopes.notes_nothing() {
-        return;
-    }
-    let this = this.and_then(|this| this.type_annotation.as_deref());
-    let items = params.into_iter().flat_map(|ps| &ps.items);
-    let items = items.filter_map(|p| p.type_annotation.as_deref());
-    let rest = params.and_then(|ps| ps.rest.as_deref());
-    let rest = rest.and_then(|r| r.type_annotation.as_deref());
-    let annotated = this.into_iter().chain(items).chain(rest).chain(result);
-    let written: Vec<&TSType<'_>> = bounds(type_parameters)
-        .chain(annotated.map(|ann| &ann.type_annotation))
-        .collect();
-    if written.is_empty() {
-        return;
-    }
-    let own = type_parameters.into_iter().flat_map(|decl| &decl.params);
-    let own: Vec<String> = own.map(|p| p.name.name.to_string()).collect();
-    let scope = match own.is_empty() {
-        true => scope,
-        false => {
-            let inner = scopes.create_child(scope);
-            for name in own {
-                scopes.insert_type_param(inner, name);
-            }
-            inner
-        }
-    };
-    note(written, scope, scopes);
-}
-
-/// [`note_signature`], of a member of an object type that is read as
-/// nothing.
-pub(crate) fn note_member(sig: &TSSignature<'_>, scope: ScopeId, scopes: &mut ScopeArena) {
-    match sig {
-        TSSignature::TSPropertySignature(p) => note_signature(
-            None,
-            None,
-            None,
-            p.type_annotation.as_deref(),
-            scope,
-            scopes,
-        ),
-        TSSignature::TSMethodSignature(m) => note_signature(
-            m.type_parameters.as_deref(),
-            m.this_param.as_deref(),
-            Some(&m.params),
-            m.return_type.as_deref(),
-            scope,
-            scopes,
-        ),
-        TSSignature::TSCallSignatureDeclaration(c) => note_signature(
-            c.type_parameters.as_deref(),
-            c.this_param.as_deref(),
-            Some(&c.params),
-            c.return_type.as_deref(),
-            scope,
-            scopes,
-        ),
-        TSSignature::TSConstructSignatureDeclaration(c) => note_signature(
-            c.type_parameters.as_deref(),
-            None,
-            Some(&c.params),
-            c.return_type.as_deref(),
-            scope,
-            scopes,
-        ),
-        TSSignature::TSIndexSignature(i) => {
-            let key = &i.parameter.type_annotation.type_annotation;
-            note([key, &i.type_annotation.type_annotation], scope, scopes)
-        }
-    }
-}
-
 fn function_sig(
     type_parameters: Option<&oxc_allocator::Box<'_, TSTypeParameterDeclaration<'_>>>,
     params: &FormalParameters<'_>,
-    this: Option<&TSThisParameter<'_>>,
     return_type: Option<&TSTypeAnnotation<'_>>,
     scope: ScopeId,
     scopes: &mut ScopeArena,
     diag: &mut DiagnosticCollector,
     docs: Option<&DocComments<'_>>,
 ) -> crate::ir::FunctionSig {
-    // Where the signature's own type parameters are each one, for what
-    // it is read without: nothing binds them, so not their bounds either.
-    let mut own = scope;
-    let inner_scope = if let Some(decl) = type_parameters {
-        own = scopes.create_child(scope);
-        for p in &decl.params {
-            scopes.insert_type_param(own, p.name.to_string());
-        }
-        // The bounds are converted once, for what a parameter erases to
-        // and for the note: a function type in its own bound is read
-        // once for each time it is written.
-        let apart = scopes.create_child(own);
-        let mut bound = |t: &TSType<'_>| convert_ts_type_with_arena(t, apart, scopes, diag, None);
-        let mut type_params: Vec<crate::ir::TypeParam> = decl
-            .params
-            .iter()
-            .map(|p| crate::ir::TypeParam {
-                name: p.name.to_string(),
-                constraint: p.constraint.as_ref().map(&mut bound),
-                default: p.default.as_ref().map(&mut bound),
-            })
-            .collect();
-        let bounds = type_params.iter();
-        let bounds = bounds.flat_map(|p| p.constraint.iter().chain(&p.default));
-        let bounds: Vec<TypeRef> = bounds.cloned().collect();
-        scopes.note_unstated(own, bounds);
+    let inner_scope = if type_parameters.is_some() {
         let child = scopes.create_child(scope);
+        let mut type_params = convert_type_params(type_parameters, diag);
         scopes.bind_type_params(child, &mut type_params);
         child
     } else {
@@ -931,7 +728,6 @@ fn function_sig(
     let return_type = return_type.map_or(TypeRef::Any, |ann| {
         convert_ts_type_with_arena(&ann.type_annotation, inner_scope, scopes, diag, docs)
     });
-    note_signature(None, this, None, None, own, scopes);
 
     crate::ir::FunctionSig {
         params,

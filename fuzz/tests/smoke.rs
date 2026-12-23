@@ -1186,7 +1186,8 @@ mod front {
         (" { new (x: Km): Kf }", 1),
         (" { (x: Km): void; q", 1),
         (" = string | ((this: Km, ev: ", 1),
-        ("(this: Ke<X>): void; }", 1),
+        // A map there too: no value of it crosses.
+        ("(this: Ke<X>): void; }", 0),
         ("(next: T | ((prev: T) => T)): void; }", 1),
         (": new () => Km; q", 1),
         (": (x: unknown) => x is T; q", 1),

@@ -2316,7 +2316,8 @@ fn a_type_interface_is_named_where_no_value_crosses() {
     ok(&format!("{m} {target} class Socket extends Target<M> {{}}"));
     let holder = "class Holder<T> { get held(): T; }";
     bad(&format!("{m} {holder} take(h: Holder<M>);"), crosses);
-    bad(&format!("{m} class Tag<T> {{}} take(t: Tag<M>);"), crosses);
+    // One that nothing names says nothing of its argument.
+    ok(&format!("{m} class Tag<T> {{}} take(t: Tag<M>);"));
     // An index reads the map's properties, so their types are values.
     let inner =
         "type interface Inner { get a(): Str; } type interface Outer { get inner(): Inner; }";
@@ -2326,6 +2327,51 @@ fn a_type_interface_is_named_where_no_value_crosses() {
     bad(
         &format!("{inner} read<K in keyof Outer>(k: K, v: Outer[K] = Any);"),
         "`Inner` is a `type interface`, which no value is, and `Outer` names it",
+    );
+}
+
+/// The source's `keyof P` is `Any` in the IR, which so names the
+/// parameter of `Options` nowhere.
+#[test]
+fn a_parameter_passed_to_one_nothing_names_says_nothing_of_its_argument() {
+    ok("interface Rec { @js(index) at(key: str): Any?; }
+        interface Options<T> { get keys(): arr<Any>; }
+        class Store<T: Rec> {
+          get<K in keyof T>(key: K): T[K] = Any;
+          opts(o: Options<T>);
+        }
+        type interface Settings { get depth(): f64; }
+        get s(): Store<Settings>;");
+}
+
+/// The source names it in a `this` parameter alone, which the IR doesn't
+/// state.
+#[test]
+fn a_parameter_no_member_names_says_nothing_of_its_argument() {
+    ok("type interface SockMap { get open(): str; }
+        k<K in keyof SockMap>(k: K);
+        class Sock<X> { m(); }
+        get s(): Sock<SockMap>;");
+}
+
+#[test]
+fn a_parameter_nothing_references_says_nothing_of_its_argument() {
+    ok("type interface M { get a(): str; }
+        k<K in keyof M>(k: K);
+        class C<T> { static make<U>(): C<U>; }
+        get c(): C<M>;");
+}
+
+#[test]
+fn a_parameter_a_member_takes_or_returns_is_a_value() {
+    let m = "type interface M { get a(): str; }";
+    bad(
+        &format!("{m} class Box<T> {{ get(): T; }} get b(): Box<M>;"),
+        "`M` is a `type interface`, which no value is, and `b` names it where a value crosses",
+    );
+    bad(
+        &format!("{m} class Box<T> {{ put(value: T); }} class Of extends Box<M> {{}}"),
+        "and `Of` names it where a value crosses",
     );
 }
 

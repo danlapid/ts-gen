@@ -33,8 +33,6 @@ pub fn convert_class_decl(
 
     // Class body scope holds the class's own `<T, ...>` parameters.
     let body_scope = create_body_scope(&mut type_params, parent_scope, ctx);
-    ctx.scopes.note_block(body_scope, parent_scope, &name);
-    crate::parse::types::note_bounds(class.type_parameters.as_deref(), body_scope, ctx.scopes);
 
     let extends = class.heritage.as_ref().and_then(|h| {
         let Some(name) = expression_to_dotted_name(&h.expression) else {
@@ -54,19 +52,6 @@ pub fn convert_class_decl(
         }
         Some(parent)
     });
-
-    // What it implements is no parent of the IR's, which has those of a
-    // class by its declarations.
-    for implemented in &class.implements {
-        let (head, rest) = crate::parse::types::collect_type_name_path(&implemented.expression);
-        let args = implemented.type_arguments.iter().flat_map(|a| &a.params);
-        let generic_args = args.map(|t| convert_ts_type_scoped(t, body_scope, ctx));
-        let written = ir::TypeRef::Reference {
-            segments: [head].into_iter().chain(rest).collect(),
-            generic_args: generic_args.collect(),
-        };
-        ctx.scopes.note_unstated(body_scope, [written]);
-    }
 
     let members: Vec<ir::Member> = class
         .body
@@ -118,17 +103,14 @@ pub fn convert_interface_decl(
                 parent
             })
             .collect();
-    let decl = interface_from_signatures(
+    interface_from_signatures(
         name,
         type_params,
         extends,
         &iface.body.body,
         parent_scope,
         ctx,
-    );
-    let own = iface.type_parameters.as_deref();
-    crate::parse::types::note_bounds(own, decl.body_scope, ctx.scopes);
-    decl
+    )
 }
 
 /// Build an `InterfaceDecl` from raw inputs — the same pipeline that
@@ -152,7 +134,6 @@ pub fn interface_from_signatures(
     let js_name = name.clone();
     let parent = name.clone();
     let body_scope = create_interface_body_scope(&mut type_params, parent_scope, ctx);
-    ctx.scopes.note_block(body_scope, parent_scope, &name);
     let mut construct = Vec::new();
     let mut call = Vec::new();
     let mut members: Vec<ir::Member> = Vec::new();
@@ -221,7 +202,6 @@ pub fn convert_function_decl(
 
     let mut type_params = convert_type_params(func.type_parameters.as_ref(), ctx.diag);
     let body_scope = create_body_scope(&mut type_params, parent_scope, ctx);
-    crate::parse::types::note_bounds(func.type_parameters.as_deref(), body_scope, ctx.scopes);
 
     let mut params = convert_formal_params_scoped(&func.params, body_scope, ctx);
     let mut return_type = func
@@ -237,8 +217,6 @@ pub fn convert_function_decl(
         body_scope,
         ctx,
     );
-    let this = func.this_param.as_deref();
-    crate::parse::types::note_signature(None, this, None, None, body_scope, ctx.scopes);
 
     Some(ir::FunctionDecl {
         name: rust_name,

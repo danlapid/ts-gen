@@ -4343,7 +4343,9 @@ declare function k(): I[\"q\"];";
             "type S = fn() -> PartialD;",
         ],
     );
-    assert_eq!(interfaces(&text), ["D", "I", "PartialD"], "{text}");
+    // `I` is only indexed.
+    assert_eq!(interfaces(&text), ["D", "PartialD"], "{text}");
+    assert!(text.contains("\ntype interface I {"), "{text}");
 }
 
 #[test]
@@ -4377,9 +4379,10 @@ declare function k(): Box<string>[\"q\"];"
     assert_lines(&text, &["k(): BoxQ2 throws;"]);
     assert_eq!(
         interfaces(&text),
-        ["D", "Box<T>", "BoxP<T>", "BoxQ<T>", "BoxQ2"],
+        ["D", "BoxP<T>", "BoxQ<T>", "BoxQ2"],
         "{text}"
     );
+    assert!(text.contains("\ntype interface Box<T> {"), "{text}");
 }
 
 /// The IR of `uses`, each `$` in it written as `ty`.
@@ -10776,10 +10779,19 @@ fn what_a_type_read_as_no_type_of_its_own_names_is_a_value() {
     ] {
         assert!(whole_beside(erased), "{erased}");
     }
+    // An object of a map's keys is read as the map where the producer
+    // evaluates it, so the `keyof` of a mapped type's keys is a value's.
+    for mapped in [
+        "declare function g(x: { [P in keyof M as `get${P}`]: M[P] }): void;",
+        "declare function g(x: { [P in keyof M]: M[P] }): void;",
+        "type Handlers = { [K in keyof M]?: (e: M[K]) => void };
+         declare function listen(h: Handlers): void;",
+    ] {
+        assert!(whole_beside(mapped), "{mapped}");
+    }
     // A `keyof`, an index's object and a parameter's constraint type no
     // value of it, and neither does an interface that extends it.
     for map in [
-        "declare function g(x: { [P in keyof M as `get${P}`]: M[P] }): void;",
         "declare function g(k: keyof M): void;",
         "declare function g(v: M[\"a\"]): void;",
         "declare function g<K extends keyof M>(v: M[K]): void;",
@@ -10984,18 +10996,22 @@ fn an_erased_type_names_what_its_scope_resolves() {
 }
 
 #[test]
-fn a_type_the_ir_states_names_no_value_of_its_own() {
-    for stated in [
+fn an_argument_of_a_utility_type_is_a_value() {
+    // The producer makes an interface of `M`'s members, and the source
+    // names `M` where it does: a value's, as at any generic of a lib.
+    for copied in [
         "declare function v<T extends Partial<M>>(x: T): T;",
         "interface L extends Partial<M> { extra: string; } declare function v(): L;",
-        "type Handlers = { [K in keyof M]?: (e: M[K]) => void };
-         declare function listen(h: Handlers): void;",
+        "declare function v(): Pick<M, \"a\">;",
+    ] {
+        assert!(whole_beside(copied), "{copied}");
+    }
+    // An index inside a conditional type is an index.
+    assert!(!whole_beside(
         "declare class Emitter {
            emit<K extends keyof M>(k: K, ...args: M[K] extends undefined ? [] : [M[K]]): void;
-         }",
-    ] {
-        assert!(!whole_beside(stated), "{stated}");
-    }
+         }"
+    ));
 }
 
 #[test]
@@ -11359,7 +11375,7 @@ fn an_argument_of_an_erased_generic_is_named_as_its_parameter_is() {
 /// argument of a generic that keys it, is a value still: the IR alone has
 /// it named by nothing, and what is erased only adds to that.
 #[test]
-fn an_erased_generic_leaves_a_parameter_nothing_else_names_a_value() {
+fn a_parameter_passed_to_a_generic_that_keys_it_is_a_map_whatever_the_ir_states() {
     let emitter = |bound: &str| {
         format!(
             "interface Ev {{ type: string }} interface Bound {{ a: Ev }}
@@ -11376,25 +11392,41 @@ fn an_erased_generic_leaves_a_parameter_nothing_else_names_a_value() {
         (record, "interface Sock<X extends Record<string, Ev>> { m(this: Emitter<X>): void }"),
         ("Bound", "declare class Sock<X extends Bound> { m(this: Emitter<X>): void }"),
     ] {
-        // `ir` holds what is lowered to the validator, by which the
-        // bound of `X` is a value's.
+        // A bound is a value's. `ir` holds what is lowered to the
+        // validator, which has no member of `Sock` name `X`.
         let text = ir(&format!("{}\n{holder}", emitter(bound)));
         assert!(text.contains("\ninterface Bound {"), "{text}");
     }
-    // What is passed for it is a value with it.
-    for used in [
-        "declare class Sock<X extends Record<string, Ev>> { m(this: Emitter<X>): void }
-         declare const s: Sock<SockMap>;",
-        "type Listener<M extends Record<string, Ev>> = (this: Emitter<M>, ev: Ev) => void;
-         declare class Sock extends Emitter<SockMap> { add(l: Listener<SockMap>): void }",
-        "interface Plugin<M extends Record<string, Ev>> { install(this: Emitter<M>): void }
-         declare class Sock extends Emitter<SockMap> { use(p: Plugin<SockMap>): void }",
-    ] {
+    let sock_map = |used: &str| {
         let text = ir(&format!(
             "{}\ninterface SockMap {{ open: Ev }}\n{used}",
             emitter(record)
         ));
-        assert!(text.contains("\ninterface SockMap {"), "{text}");
+        let whole = text.contains("\ninterface SockMap {");
+        assert!(
+            whole || text.contains("\ntype interface SockMap {"),
+            "{text}"
+        );
+        whole
+    };
+    // No `SockMap` crosses where an `Emitter` of it does, though the IR
+    // states neither.
+    for passed in [
+        "declare class Sock<X extends Record<string, Ev>> { m(this: Emitter<X>): void }
+         declare const s: Sock<SockMap>;",
+        "interface Plugin<M extends Record<string, Ev>> { install(this: Emitter<M>): void }
+         declare class Sock extends Emitter<SockMap> { use(p: Plugin<SockMap>): void }",
+    ] {
+        assert!(!sock_map(passed), "{passed}");
+    }
+    for valued in [
+        "declare class Sock<X extends Record<string, Ev>> { m(this: X): void }
+         declare const s: Sock<SockMap>;",
+        // An argument of an alias is a value's.
+        "type Listener<M extends Record<string, Ev>> = (this: Emitter<M>, ev: Ev) => void;
+         declare class Sock extends Emitter<SockMap> { add(l: Listener<SockMap>): void }",
+    ] {
+        assert!(sock_map(valued), "{valued}");
     }
 }
 
@@ -11491,7 +11523,8 @@ fn what_a_declaration_reads_less_of_is_so_where_it_is_copied_to() {
         "type O<T> = {object} | null; type P<U> = O<U> | string;
          declare class D {{ p: P<M> }}"
     )));
-    assert!(!whole_beside_std(
+    // An argument of an alias is a value's, whatever the alias writes.
+    assert!(whole_beside_std(
         "type O<T> = { n: number } | null; declare class D { p: O<M> }"
     ));
     // An argument that is the reader's type parameter is a value of it,
@@ -11500,15 +11533,8 @@ fn what_a_declaration_reads_less_of_is_so_where_it_is_copied_to() {
         "type O<T> = {object} | null; declare class D<X> {{ p: O<X> }}
          declare const d: D<M>;"
     )));
-    // Each place that reads the copy holds what it reads less of: the
-    // first here is of an interface that is keyed alone.
+    // It is a value where it is written, whatever reads the copy.
     assert!(whole_beside_std(&keyed(
-        "new () => M",
-        "interface J { x: Pick<I, \"make\"> }
-         declare function kj<K extends keyof J>(k: K): void;
-         declare function f(): Pick<I, \"make\">;"
-    )));
-    assert!(!whole_beside_std(&keyed(
         "new () => M",
         "interface J { x: Pick<I, \"make\"> }
          declare function kj<K extends keyof J>(k: K): void;"
@@ -11543,6 +11569,127 @@ fn a_function_type_in_its_own_bound_is_read_once() {
     assert!(started.elapsed() < std::time::Duration::from_secs(20));
 }
 
+/// Whether `Settings` of `src` is whole, lowered against the std lib and
+/// held to the validator.
+#[track_caller]
+fn settings_whole(src: &str) -> bool {
+    let opts = Options {
+        with: vec![ts_gen_abi::text::parse(crate::STD_IR).unwrap()],
+        ..Options::default()
+    };
+    let src = format!("interface Settings {{ depth: number; label: string }}\n{src}");
+    let (module, gctx) = crate::parse_source(&src, None).unwrap();
+    let lowered = lower_with(&module, &gctx, &opts);
+    let text = ts_gen_abi::text::print(&lowered.ir);
+    let checks = ts_gen_abi::validate::Options {
+        libs: &opts.with,
+        ..Default::default()
+    };
+    if let Err(errors) = ts_gen_abi::validate::validate_with(&lowered.ir, checks) {
+        let errors: Vec<String> = errors.iter().map(ToString::to_string).collect();
+        panic!("{}\n{text}", errors.join("\n"));
+    }
+    let whole = text.contains("\ninterface Settings {\n  @js(object");
+    assert!(
+        whole || text.contains("\ntype interface Settings {"),
+        "{text}"
+    );
+    whole
+}
+
+/// A generic that keys its parameter has a value of it cross in ways the
+/// IR states less of than is written, or states of another declaration:
+/// the source names it a value in each.
+#[test]
+fn a_value_of_a_keyed_parameter_keeps_its_argument_whole() {
+    let keyed = "get<K extends keyof T>(key: K): T[K];";
+    let store = |members: &str| {
+        format!("declare class Store<T extends Record<string, unknown>> {{ {keyed} {members} }}")
+    };
+    assert!(!settings_whole(&format!(
+        "{}\ndeclare const settings: Store<Settings>;",
+        store("")
+    )));
+    for valued in [
+        // A function's own parameter bounded by it, and its predicate.
+        format!(
+            "{}\ndeclare function createStore<S extends Settings>(init: S | (() => S)): Store<S>;",
+            store("")
+        ),
+        format!(
+            "{}\ndeclare function isSettings<S extends Settings>(store: Store<S>, x: unknown): x is S;",
+            store("")
+        ),
+        // An arm of a union, in an interface, beside a member that
+        // passes the parameter on, and in a class that extends the one
+        // that keys it.
+        format!(
+            "interface Store<T extends Record<string, unknown>> {{
+               {keyed}
+               set(next: T | ((prev: T) => T)): void;
+             }}
+             declare const settings: Store<Settings>;"
+        ),
+        format!(
+            "interface Store<T extends Record<string, unknown>> {{
+               {keyed}
+               set(next: T | ((prev: T) => T)): void;
+               scope(prefix: string): Store<T>;
+             }}
+             declare const settings: Store<Settings>;"
+        ),
+        format!(
+            "declare class Emitter<T extends Record<string, unknown>> {{ {keyed} }}
+             declare class Store<T extends Record<string, unknown>> extends Emitter<T> {{
+               set(next: T | ((prev: T) => T)): void;
+             }}
+             declare const settings: Store<Settings>;"
+        ),
+        // A predicate, of an alias of an object type and of an interface.
+        format!(
+            "type Schema<T extends Record<string, unknown>> = {{ {keyed} is(x: unknown): x is T; }};
+             declare const settings: Schema<Settings>;"
+        ),
+        format!(
+            "interface Schema<T extends Record<string, unknown>> {{ {keyed} is(x: unknown): x is T; }}
+             declare const settings: Schema<Settings>;"
+        ),
+        // An argument of an interface and of an alias that hold it.
+        format!(
+            "interface Result<D> {{ data: D }}
+             {}
+             declare const settings: Store<Settings>;",
+            store("load(): Promise<Result<T> | null>;")
+        ),
+        format!(
+            "type Result<D> = {{ data: D }} | null;
+             {}
+             declare const settings: Store<Settings>;",
+            store("load(): Promise<Result<T>>;")
+        ),
+        // The constructor of an abstract class, which the IR has none of.
+        format!(
+            "declare abstract class Store<T extends Record<string, unknown>> {{
+               constructor(init: T);
+               {keyed}
+             }}
+             declare class App extends Store<Settings> {{}}"
+        ),
+        // A `var`'s constructor at its own parameters, which are the
+        // interface's.
+        format!(
+            "interface Store<T extends Record<string, unknown>> {{ {keyed} }}
+             declare var Store: {{
+               new <T extends Record<string, unknown>>(init: T): Store<T>;
+               prototype: Store<any>;
+             }};
+             declare class App {{ m(this: Store<Settings>): void }}"
+        ),
+    ] {
+        assert!(settings_whole(&valued), "{valued}");
+    }
+}
+
 #[test]
 fn a_nested_inline_type_carries_the_type_parameters_it_names() {
     let nested = ir("declare class Store<T> { nested(): { data: { value: T } }; }");
@@ -11574,4 +11721,110 @@ fn a_nested_inline_type_carries_the_type_parameters_it_names() {
             "interface StoreOA<T> {",
         ],
     );
+}
+
+/// A side file's `@throws` and the type of its `@retype` member are the
+/// input's member's, and what they name is a value. What the side file
+/// writes besides is no reference of the input's.
+#[test]
+fn what_a_side_file_has_a_member_throw_or_be_typed_is_a_value() {
+    let input = "interface E { type: string }
+         interface M { a: E; b: E }
+         declare function key<K extends keyof M>(k: K): M[K];
+         declare class C { m(): void; readonly p: unknown; q(m: string): void; }";
+    let whole = |side: &str| {
+        let text = ir_annotated(input, side).unwrap();
+        let whole = text.contains("\ninterface M {\n  @js(object");
+        assert!(whole || text.contains("\ntype interface M {"), "{text}");
+        whole
+    };
+    assert!(whole("declare class C { /** @throws {M} */ m(): void; }"));
+    assert!(whole(
+        "declare class C { /** @retype */ readonly p: M | null; }"
+    ));
+    assert!(!whole(
+        "declare class C { /** @tw-feature c */ q(m: string): void; }"
+    ));
+}
+
+/// A declaration is what the parse merges it into, wherever its parts
+/// are written: a reference to any of them is one to it.
+#[test]
+fn a_reference_is_to_the_declaration_the_parse_merges() {
+    let whole = |src: &str| {
+        let text = ir(&format!("interface E {{ type: string }}\n{src}"));
+        let whole = text.contains("interface M {\n") && !text.contains("type interface M {");
+        assert!(whole || text.contains("type interface M {"), "{text}");
+        whole
+    };
+    let global = |rest: &str| {
+        format!(
+            "export {{}};
+             declare global {{
+               interface M {{ a: E }}
+               function key<K extends keyof M>(k: K): M[K];
+             }}
+             {rest}"
+        )
+    };
+    assert!(!whole(&global("")));
+    assert!(whole(&global("export declare function f(m: M): void;")));
+    assert!(whole(&global("declare global { function f(m: M): void; }")));
+
+    let namespace = |rest: &str| {
+        format!(
+            "declare namespace N {{
+               interface M {{ a: E }}
+               function key<K extends keyof M>(k: K): M[K];
+             }}
+             {rest}"
+        )
+    };
+    assert!(!whole(&namespace("")));
+    assert!(whole(&namespace("declare function f(m: N.M): void;")));
+    assert!(whole(&namespace(
+        "declare namespace N { function f(m: M): void; }"
+    )));
+    // A namesake is another declaration.
+    assert!(!whole(&namespace(
+        "declare namespace O { interface M { b: E } function f(m: M): void; }"
+    )));
+
+    let module = |rest: &str| {
+        format!(
+            "declare module \"m\" {{
+               interface M {{ a: E }}
+               export function key<K extends keyof M>(k: K): M[K];
+             }}
+             {rest}"
+        )
+    };
+    assert!(!whole(&module("")));
+    assert!(whole(&module(
+        "declare module \"m\" { export function f(m: M): void; }"
+    )));
+
+    // A class and the interface that merges into it, and an interface
+    // and the static side of its `var`, whose own parameter is no
+    // parameter of the interface.
+    let keyed = "get<K extends keyof T>(k: K): T[K];";
+    let m = "interface M { a: E }";
+    assert!(!whole(&format!(
+        "{m} declare class C<T> {{ {keyed} }} interface C<T> {{ n: number }}
+         declare const c: C<M>;"
+    )));
+    assert!(whole(&format!(
+        "{m} declare class C<T> {{ {keyed} }} interface C<T> {{ all(): T }}
+         declare const c: C<M>;"
+    )));
+    assert!(!whole(&format!(
+        "{m} interface S<T> {{ {keyed} }}
+         declare var S: {{ new <T>(): S<T>; from<T>(x: T): S<T> }};
+         declare const s: S<M>;"
+    )));
+    assert!(whole(&format!(
+        "{m} interface S<T> {{ {keyed} }}
+         declare var S: {{ new <T>(init: T): S<T> }};
+         declare const s: S<M>;"
+    )));
 }

@@ -12,7 +12,7 @@ use ts_gen_abi::resolve::Location;
 use ts_gen_abi::text::print_type;
 
 use super::{names, LitParam, Lowerer, Place, Rename, Stating};
-use crate::context::{GlobalContext, TypeId};
+use crate::context::TypeId;
 use crate::ir::{
     EnumSource, FunctionSig, StringEnumDecl, TypeAliasDecl, TypeKind, TypeParam, TypeRef, Width,
 };
@@ -59,115 +59,8 @@ pub(crate) struct Tcx {
     /// (IR.md §4), whose own type parameters are apart from the names its
     /// interface's arguments are written with.
     pub copied: bool,
-    /// The declaration the use is a type of, which a reader of the IR
-    /// reaches it through: a class, an interface or an alias. A function's
-    /// or a variable's has none.
+    /// Where the IR has the class or interface the use is a type of.
     pub holder: Option<Location>,
-    /// The type parameters of the signature the use is in, which are none
-    /// of the holder's.
-    pub own: Rc<Vec<String>>,
-}
-
-/// Whether `t` names the type parameter `name`, in what it holds too.
-fn names_param(t: &TypeRef, name: &str) -> bool {
-    let mut found = false;
-    crate::parse::eval::each_type(t, &mut |t| {
-        found |= matches!(t, TypeRef::Reference { segments, .. } if *segments == [name]);
-    });
-    found
-}
-
-/// What a type named that the IR states less than was written of
-/// (LOWERING.md, Reach): a value's, where its holder is reached.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct Unstated {
-    pub holder: Option<Location>,
-    /// How the holder is reached for it to count ([`reach::VALUE`], …).
-    pub when: u8,
-    /// What it is named as: a value, or the map of an index.
-    pub how: u8,
-    pub names: Unnamed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Unnamed {
-    Decl(Location),
-    /// A path of the IR, as it is written at a place.
-    Path(abi::Path, Place),
-    /// A type parameter in scope, the holder's where it has one of the
-    /// name.
-    Param(String),
-    /// A declaration of the input at its arguments, as the holder writes
-    /// it: each argument is named as the declaration names its parameter.
-    Type(abi::Type),
-}
-
-/// A type the parse read less of than was written
-/// (`ScopeArena::unstated`).
-pub(crate) struct Noted {
-    /// Where it is written.
-    pub scope: ScopeId,
-    pub ty: TypeRef,
-    /// The type parameters of the signatures it is written in, which are
-    /// none of its declaration's.
-    pub own: Vec<String>,
-    /// Whether it is written in a block of a class, an interface or an
-    /// alias, and which, where the name of the block is declared.
-    pub in_block: bool,
-    pub block: Option<TypeId>,
-}
-
-/// Each type the parse noted, with the declaration it is written in, or
-/// that of the scope it is read from.
-pub(crate) fn noted(gctx: &GlobalContext) -> Vec<Noted> {
-    let scopes = &gctx.scopes;
-    let note = |scope: &ScopeId, held: &ScopeId, ty: &TypeRef| {
-        let (mut own, mut block, mut in_block) = (Vec::new(), None, false);
-        let mut at = Some(*held);
-        // Up to the block it is in, or else to a scope declarations are
-        // made in.
-        while let Some(here) = at {
-            if let Some((within, name)) = scopes.block(here) {
-                block = scopes.resolve(within, name);
-                in_block = true;
-                break;
-            }
-            if scopes.declares(here) {
-                break;
-            }
-            own.extend(scopes.get(here).type_params().cloned());
-            at = scopes.get(here).parent;
-        }
-        // Read from elsewhere, it names a type parameter where that is
-        // one of the scope that reads it.
-        if scope != held {
-            own.clear();
-            crate::parse::eval::references(ty, &mut |segments, _| {
-                if let [name] = segments {
-                    let owner = scopes.param_owner(*scope, name);
-                    if owner.is_some() && owner != scopes.param_owner(*held, name) {
-                        own.push(name.clone());
-                    }
-                }
-            });
-        }
-        Noted {
-            scope: *scope,
-            ty: ty.clone(),
-            own,
-            in_block,
-            block,
-        }
-    };
-    let written = scopes
-        .unstated()
-        .iter()
-        .map(|(scope, ty)| note(scope, scope, ty));
-    let read = scopes
-        .held()
-        .iter()
-        .map(|(scope, held, ty)| note(scope, held, ty));
-    written.chain(read).collect()
 }
 
 /// What a use is of the declaration holding it.
@@ -212,31 +105,7 @@ impl Tcx {
             view: false,
             copied: false,
             holder: None,
-            own: Rc::default(),
         }
-    }
-
-    /// The use in a signature of the type parameters `ps`.
-    pub fn owning(&self, ps: &[TypeParam]) -> Tcx {
-        let own = self.own.iter().cloned();
-        Tcx {
-            own: Rc::new(own.chain(ps.iter().map(|p| p.name.clone())).collect()),
-            ..self.clone()
-        }
-    }
-
-    /// [`Tcx::owning`], of type parameters by their names.
-    pub fn owning_named(&self, names: &[String]) -> Tcx {
-        Tcx {
-            own: Rc::new(self.own.iter().chain(names).cloned().collect()),
-            ..self.clone()
-        }
-    }
-
-    /// The use as a type of the declaration `name` at `place`.
-    pub fn held_by(mut self, place: &Place, name: &str) -> Tcx {
-        self.holder = Some(place.location(name));
-        self
     }
 
     /// A type argument of the use.
@@ -261,7 +130,8 @@ impl Tcx {
         Tcx {
             owner: Some(owner.to_string()),
             decl: Some(decl.to_string()),
-            ..Tcx::new(scope, place, owner).held_by(place, decl)
+            holder: Some(place.location(decl)),
+            ..Tcx::new(scope, place, owner)
         }
     }
 
@@ -597,287 +467,6 @@ const INTERFACE_BUILTINS: &[&str] = &[
 ];
 
 impl Lowerer<'_> {
-    /// Notes what `held` names, types the IR states less than was written
-    /// of at the use `cx`: each is a value's where the declaration the use
-    /// is a type of is reached, which the IR's types no longer say. A
-    /// property's count where an index reads it too.
-    pub(crate) fn unstated<'t>(&mut self, held: impl IntoIterator<Item = &'t TypeRef>, cx: &Tcx) {
-        use ts_gen_abi::reach::{PROPS, VALUE};
-        let when = match cx.site {
-            Site::Value => VALUE | PROPS,
-            Site::Set | Site::Param | Site::Result => VALUE,
-        };
-        self.unstated_when(held, cx, when)
-    }
-
-    /// [`Lowerer::unstated`], for a holder reached as `when`.
-    pub(crate) fn unstated_when<'t>(
-        &mut self,
-        held: impl IntoIterator<Item = &'t TypeRef>,
-        cx: &Tcx,
-        when: u8,
-    ) {
-        let mut named = Vec::new();
-        for t in held {
-            self.named_by(t, cx, ts_gen_abi::reach::VALUE, &mut Vec::new(), &mut named);
-        }
-        for (names, how) in named {
-            self.unstated.insert(Unstated {
-                holder: cx.holder.clone(),
-                when,
-                how,
-                names,
-            });
-        }
-    }
-
-    /// Notes what the parse read less of than was written
-    /// (`ScopeArena::unstated`), each type a value's of the declaration
-    /// it was written in. A function's and a variable's are of none. Those
-    /// of an alias no use read are of the alias, whatever the IR has of
-    /// it, and those of a declaration the lowering has none of are of
-    /// one the IR has none of either, which nothing reaches.
-    pub(crate) fn unstated_by_parse(&mut self) {
-        let noted = self.noted.clone();
-        for note in noted.iter() {
-            let holder = match note.block.map(|id| (id, &self.gctx.get_type(id).kind)) {
-                Some((id, TypeKind::TypeAlias(alias))) => {
-                    if self.alias_read.contains(&id) {
-                        continue;
-                    }
-                    let place = self.alias_place(id);
-                    Some((place.clone(), names::escape_type(&alias.name)))
-                }
-                Some((id, _)) => self
-                    .info
-                    .get(&id)
-                    .map(|i| (i.place.clone(), i.name.clone())),
-                None => None,
-            };
-            let cx = match &holder {
-                Some((place, name)) => Tcx::new(note.scope, place, name).held_by(place, name),
-                // No name is the empty one.
-                None if note.in_block => {
-                    let nowhere = Place::default();
-                    Tcx::new(note.scope, &nowhere, "").held_by(&nowhere, "")
-                }
-                None => Tcx::new(note.scope, &Place::default(), ""),
-            };
-            self.unstated([&note.ty], &cx.owning_named(&note.own));
-        }
-    }
-
-    /// Notes what the parse read less of in the alias `id`, at the use
-    /// `cx` that reads its type in its place.
-    pub(crate) fn unstated_of_alias(&mut self, id: TypeId, cx: &Tcx) {
-        self.alias_read.insert(id);
-        let noted = self.noted.clone();
-        for at in self.alias_notes.get(&id).cloned().unwrap_or_default() {
-            let note = &noted[at];
-            self.unstated([&note.ty], &cx.at(note.scope).owning_named(&note.own));
-        }
-    }
-
-    /// [`Lowerer::unstated`], of types the IR was given and states none
-    /// of.
-    pub(crate) fn unstated_ir<'t>(
-        &mut self,
-        ts: impl IntoIterator<Item = &'t abi::Type>,
-        cx: &Tcx,
-    ) {
-        use ts_gen_abi::reach::{PROPS, VALUE};
-        let when = match cx.site {
-            Site::Value => VALUE | PROPS,
-            Site::Set | Site::Param | Site::Result => VALUE,
-        };
-        for t in ts {
-            let mut paths = Vec::new();
-            t.walk(&mut |t| {
-                if let abi::Type::Named(r) = t {
-                    paths.push(r.path.clone());
-                }
-            });
-            for path in paths {
-                self.unstated.insert(Unstated {
-                    holder: cx.holder.clone(),
-                    when,
-                    how: VALUE,
-                    names: Unnamed::Path(path, cx.place.clone()),
-                });
-            }
-        }
-    }
-
-    /// `t` as the IR type it would be stated as at `cx`, where it is a
-    /// class or an interface of the input at arguments that are each one
-    /// too, or a type parameter of the holder: what the IR's own types
-    /// would name of it, with no reading of what the arguments are.
-    fn applied(&self, t: &TypeRef, cx: &Tcx) -> Option<abi::Type> {
-        let TypeRef::Reference {
-            segments,
-            generic_args,
-        } = t
-        else {
-            return None;
-        };
-        if let [name] = segments.as_slice() {
-            match self.gctx.scopes.resolve_binding(cx.scope, name) {
-                Some(Binding::TypeParam) => {
-                    return match cx.subst.get(name) {
-                        Some(bound) => Some(bound.clone()),
-                        None if cx.own.contains(name) => None,
-                        None => Some(abi::Type::named([name.as_str()])),
-                    };
-                }
-                Some(Binding::Erased(_)) => return None,
-                _ => {}
-            }
-        }
-        let id = self.resolve_id(segments, cx)?;
-        let (tps, tscope) = match &self.gctx.get_type(id).kind {
-            TypeKind::Class(c) => (&c.type_params, c.body_scope),
-            TypeKind::Interface(i) => (&i.type_params, i.body_scope),
-            _ => return None,
-        };
-        // An argument the IR's declaration takes none of is no part of
-        // the type.
-        let mut stated = tps.iter().zip(generic_args);
-        let untaken = |(p, arg): (&TypeParam, &TypeRef)| self.dropped(p, tscope) && arg.names();
-        if generic_args.len() > tps.len() || stated.clone().any(untaken) {
-            return None;
-        }
-        let info = self.info.get(&id)?;
-        let stated = stated.by_ref().filter(|(p, _)| !self.dropped(p, tscope));
-        let args: Option<Vec<abi::Type>> = stated.map(|(_, arg)| self.applied(arg, cx)).collect();
-        Some(abi::Type::Named(abi::TypeRef {
-            path: self.path_to(&info.place, &info.name, &cx.place),
-            args: args?,
-        }))
-    }
-
-    /// What `t` names as the lowering resolves it at `cx`, each with how:
-    /// a value, or the map of a `keyof` and of an index, whose
-    /// properties are the values.
-    fn named_by(
-        &self,
-        t: &TypeRef,
-        cx: &Tcx,
-        how: u8,
-        through: &mut Vec<TypeId>,
-        out: &mut Vec<(Unnamed, u8)>,
-    ) {
-        use ts_gen_abi::reach::{KEYED, PROPS, VALUE};
-        let value = |t: &TypeRef, through: &mut Vec<TypeId>, out: &mut Vec<(Unnamed, u8)>| {
-            self.named_by(t, cx, VALUE, through, out)
-        };
-        match t {
-            TypeRef::Reference {
-                segments,
-                generic_args,
-            } => {
-                // Of a declaration, which the type resolves at.
-                let whole = how == VALUE && through.is_empty() && cx.holder.is_some();
-                let applied = (whole && !generic_args.is_empty()).then(|| self.applied(t, cx));
-                if let Some(ty) = applied.flatten() {
-                    out.push((Unnamed::Type(ty), VALUE));
-                    return;
-                }
-                for arg in generic_args {
-                    value(arg, through, out);
-                }
-                if let [name] = segments.as_slice() {
-                    match self.gctx.scopes.resolve_binding(cx.scope, name) {
-                        Some(Binding::TypeParam) => {
-                            match cx.subst.get(name) {
-                                Some(bound) => bound.walk(&mut |t| {
-                                    if let abi::Type::Named(r) = t {
-                                        let path = Unnamed::Path(r.path.clone(), cx.place.clone());
-                                        out.push((path, VALUE));
-                                    }
-                                }),
-                                // An alias's own parameter is what a use
-                                // gives it, which the use names.
-                                None if through.is_empty() && !cx.own.contains(name) => {
-                                    out.push((Unnamed::Param(name.clone()), how))
-                                }
-                                None => {}
-                            }
-                            return;
-                        }
-                        Some(Binding::Erased(_)) => return,
-                        _ => {}
-                    }
-                }
-                let Some(id) = self.resolve_id(segments, cx) else {
-                    // A name of no declaration in scope is written as it
-                    // is, for the IR to resolve.
-                    let path = abi::Path::new(segments.iter().cloned());
-                    out.push((Unnamed::Path(path, cx.place.clone()), how));
-                    return;
-                };
-                match &self.gctx.get_type(id).kind {
-                    TypeKind::TypeAlias(alias) if !through.contains(&id) => {
-                        through.push(id);
-                        let acx = Tcx {
-                            scope: alias.body_scope,
-                            subst: Rc::default(),
-                            ..cx.clone()
-                        };
-                        self.named_by(&alias.target, &acx, how, through, out);
-                        for at in self.alias_notes.get(&id).into_iter().flatten() {
-                            let note = &self.noted[*at];
-                            let ncx = acx.at(note.scope).owning_named(&note.own);
-                            self.named_by(&note.ty, &ncx, VALUE, through, out);
-                        }
-                        through.pop();
-                    }
-                    _ => {
-                        if let Some(info) = self.info.get(&id) {
-                            out.push((Unnamed::Decl(info.place.location(&info.name)), how));
-                        }
-                    }
-                }
-            }
-            TypeRef::Union(u) => {
-                for m in u.members() {
-                    self.named_by(m, cx, how, through, out);
-                }
-            }
-            TypeRef::Intersection(ts) => {
-                for m in ts {
-                    self.named_by(m, cx, how, through, out);
-                }
-            }
-            TypeRef::Array(e) => value(e, through, out),
-            TypeRef::Tuple(ts) => ts.iter().for_each(|t| value(t, through, out)),
-            TypeRef::Template { types, .. } => types.iter().for_each(|t| value(t, through, out)),
-            TypeRef::Function(sig) => {
-                sig.params
-                    .iter()
-                    .for_each(|p| value(&p.type_ref, through, out));
-                value(&sig.return_type, through, out);
-            }
-            TypeRef::ObjectLiteral(props) => {
-                props.iter().for_each(|p| value(&p.type_ref, through, out))
-            }
-            TypeRef::KeyOf(map) => self.named_by(map, cx, KEYED, through, out),
-            TypeRef::IndexedAccess(map, key) => {
-                self.named_by(map, cx, KEYED | PROPS, through, out);
-                value(key, through, out);
-            }
-            // An object of the keys of what it maps over has its
-            // properties, and is a value of it.
-            TypeRef::Mapped(m) => {
-                match &m.keys {
-                    TypeRef::KeyOf(map) => value(map, through, out),
-                    keys => value(keys, through, out),
-                }
-                m.value.iter().for_each(|t| value(t, through, out));
-            }
-            _ => {}
-        }
-    }
-
     /// `t` in a position that holds one type.
     pub(crate) fn ty(&mut self, t: &TypeRef, cx: &Tcx) -> abi::Type {
         use abi::Type as T;
@@ -955,7 +544,6 @@ impl Lowerer<'_> {
                 T::Index(Box::new(m), Box::new(k), None)
             }
             other => {
-                self.unstated([other], cx);
                 self.warn(format!(
                     "{}: `{}` has no IR type and reads as `Any`",
                     cx.location(),
@@ -1458,8 +1046,7 @@ impl Lowerer<'_> {
         let alias = self.alias_decl(id).clone();
         let place = self.alias_place(id);
         let name = names::escape_type(&alias.name);
-        let cx = Tcx::new(alias.body_scope, &place, &alias.name).held_by(&place, &name);
-        self.unstated_of_alias(id, &cx);
+        let cx = Tcx::new(alias.body_scope, &place, &alias.name);
         let args: Vec<TypeRef> = alias
             .type_params
             .iter()
@@ -1882,7 +1469,6 @@ impl Lowerer<'_> {
             }
         }
         let spelled = TypeRef::Intersection(items.to_vec()).format_ts();
-        self.unstated(items, cx);
         for i in items {
             if let t @ abi::Type::Named(_) = self.ty(i, cx) {
                 if items.len() > 1 {
@@ -1959,9 +1545,9 @@ impl Lowerer<'_> {
                 }
             })
             .collect();
-        let result = match &*sig.return_type {
+        let result = match *sig.return_type {
             TypeRef::Never => abi::Type::Never,
-            result => self.nulled(result, cx),
+            _ => self.nulled(&sig.return_type, cx),
         };
         abi::FnType {
             params,
@@ -1989,7 +1575,6 @@ impl Lowerer<'_> {
             return None;
         };
         if cx.aliases.contains(&id) {
-            self.unstated(args, cx);
             self.warn(format!(
                 "{}: recursive alias `{}` reads as `Any`",
                 cx.location(),
@@ -1998,12 +1583,6 @@ impl Lowerer<'_> {
             return None;
         }
         let alias = alias.clone();
-        // An argument for a parameter the alias's type names nowhere, as
-        // one a brand alone names.
-        let unnamed = alias.type_params.iter().zip(args);
-        let unnamed = unnamed.filter(|(p, _)| !names_param(&alias.target, &p.name));
-        let unnamed: Vec<&TypeRef> = unnamed.map(|(_, a)| a).collect();
-        self.unstated(unnamed, cx);
         let subst = self.bind(&alias.type_params, args, alias.body_scope, cx, None);
         let mut aliases = (*cx.aliases).clone();
         aliases.push(id);
@@ -2013,7 +1592,6 @@ impl Lowerer<'_> {
             aliases: Rc::new(aliases),
             ..cx.clone()
         };
-        self.unstated_of_alias(id, &acx);
         Some((alias.target, acx))
     }
 
@@ -2176,7 +1754,7 @@ impl Lowerer<'_> {
             | TypeRef::Template { .. }
             | TypeRef::ObjectLiteral(_)
             | TypeRef::Intersection(_)
-            | TypeRef::Unresolved(..)
+            | TypeRef::Unresolved(_)
             | TypeRef::StringLiteral(_)
             | TypeRef::NumberLiteral(..)
             | TypeRef::BooleanLiteral(_) => false,
@@ -2284,8 +1862,7 @@ impl Lowerer<'_> {
         if self.stating.is_none() {
             self.taken.claim(&name);
         }
-        let acx = Tcx::new(alias.body_scope, &place, &alias.name).held_by(&place, &name);
-        self.unstated_of_alias(id, &acx);
+        let acx = Tcx::new(alias.body_scope, &place, &alias.name);
         let tparams = self.alias_tparams(&alias.type_params, &acx);
         let ty = self.ty(&alias.target, &acx);
         let decl = abi::Alias {
@@ -2384,8 +1961,7 @@ impl Lowerer<'_> {
         let place = self.alias_place(id);
         let name = names::escape_type(&alias.name);
         let key = self.alias_key(id);
-        let cx = Tcx::new(alias.body_scope, &place, &alias.name).held_by(&place, &name);
-        self.unstated_of_alias(id, &cx);
+        let cx = Tcx::new(alias.body_scope, &place, &alias.name);
         // Read as a use reads it, so a union alias is declared as one.
         let segments = [alias.name.clone()];
         let args: Vec<TypeRef> = alias
@@ -2806,7 +2382,6 @@ impl Lowerer<'_> {
             | TypeKind::StringEnum(_)
             | TypeKind::NumericEnum(_) => {
                 let Some(info) = self.info.get(&id).cloned() else {
-                    self.unstated(args, cx);
                     self.warn(format!(
                         "{}: `{}` is declared outside the input and reads as `Any`",
                         cx.location(),
@@ -2821,7 +2396,6 @@ impl Lowerer<'_> {
                 })
             }
             _ => {
-                self.unstated(args, cx);
                 self.warn(format!(
                     "{}: `{}` names a value, not a type, and reads as `Any`",
                     cx.location(),
@@ -2845,13 +2419,6 @@ impl Lowerer<'_> {
         let info = self.info[&id].clone();
         let bound = self.bind(&params, args, scope, cx, Some((&info.place, &info.name)));
         let kept: Vec<&TypeParam> = params.iter().filter(|p| !self.dropped(p, scope)).collect();
-        // An argument for a parameter the IR has none of.
-        let taken = params.iter().zip(args);
-        let left: Vec<&TypeRef> = (taken.filter(|(p, _)| self.dropped(p, scope)))
-            .map(|(_, a)| a)
-            .chain(args.iter().skip(params.len()))
-            .collect();
-        self.unstated(left, cx);
         for (k, p) in kept.iter().enumerate() {
             let t = &bound[&p.name];
             let to = (info.place.clone(), info.name.clone(), k);
@@ -2964,7 +2531,6 @@ impl Lowerer<'_> {
                 self.stub(name, Vec::new(), abi::ClassKind::Class, cx)
             }
             _ if name.contains('.') && !self.lib_types.contains_key(name) => {
-                self.unstated(args, cx);
                 self.warn(format!(
                     "{}: lib type `{name}` reads as `Any`",
                     cx.location()
@@ -3038,11 +2604,8 @@ impl Lowerer<'_> {
     ) -> abi::Type {
         if let Some((lib, arity, of)) = self.lib_types.get(name).cloned() {
             if !self.with_used.contains(&lib) && self.lacks(|| format!("the lib `{lib}`")) {
-                self.unstated_ir(&args, cx);
                 return abi::Type::Any;
             }
-            // The lib's declaration takes fewer.
-            self.unstated_ir(args.iter().skip(arity), cx);
             // A lib's enum of a union alias over type parameters is the
             // alias at their defaults.
             if of.is_none() && arity == 0 && args.iter().any(|a| *a != abi::Type::Any) {
@@ -3065,7 +2628,6 @@ impl Lowerer<'_> {
         let arity = args.len();
         let stubbed = self.stubs.get(name).is_some_and(|(_, a)| *a >= arity);
         if !stubbed && self.lacks(|| format!("the lib type `{name}`")) {
-            self.unstated_ir(&args, cx);
             return abi::Type::Any;
         }
         let entry = self.stubs.entry(name.to_string()).or_insert((kind, arity));

@@ -1636,8 +1636,8 @@ call a `Handle` global that doesn't exist.
 
 ### Type interfaces
 
-A [`type interface`](IR.md#type-interfaces) is an interface that what
-exists at runtime reaches only as a map, the `M` of a `keyof M` and of
+A [`type interface`](IR.md#type-interfaces) is an interface that the
+declarations name only as a map, the `M` of a `keyof M` and of
 an `M[K]` ([LOWERING.md](LOWERING.md#reach)): no value is one, so it
 binds nothing. In Rust it is the bare type a `_typed` twin names
 ([Keyed members](#keyed-members)), and nothing else of an interface:
@@ -1702,8 +1702,8 @@ returns.
     HTMLElementTagNameMap[K]` binds `create_element(tag_name: &str) ->
     HTMLElement`, and `HTMLElementTagNameMap` isn't in the output.
     (lib.dom's own is still a dictionary: its `ElementTagNameMap`
-    extends it, and is [kept whole](LOWERING.md#reach) with its parent,
-    as what nothing reaches is);
+    is an alias of an intersection with it, [a value's
+    reference](LOWERING.md#reach));
   * one only a `keyof` names (`has<K extends keyof Flags>(key: K):
     boolean`), whose key is the `&str` it was.
 * A lib's are all declared, for the crates that name them.

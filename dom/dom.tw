@@ -46535,19 +46535,13 @@ namespace WebAssembly {
     set parameters(value: arr<ValueType>);
   }
 
-  interface ValueTypeMap {
+  type interface ValueTypeMap {
     get anyfunc(): fn() -> Any;
-    set anyfunc(value: fn() -> Any);
     get externref(): Any;
-    set externref(value: Any);
     get f32(): f64;
-    set f32(value: f64);
     get f64(): f64;
-    set f64(value: f64);
     get i32(): f64;
-    set i32(value: f64);
     get i64(): bigint;
-    set i64(value: bigint);
   }
 
   interface WebAssemblyCompileOptions {
@@ -47018,67 +47012,36 @@ interface HTMLElementTagNameMap {
   set wbr(value: HTMLElement);
 }
 
-interface HTMLElementDeprecatedTagNameMap {
-  @js(object = { acronym = acronym, applet = applet, basefont = basefont, bgsound = bgsound, big = big, blink = blink, center = center, dir = dir, font = font, frame = frame, frameset = frameset, isindex = isindex, keygen = keygen, listing = listing, marquee = marquee, menuitem = menuitem, multicol = multicol, nextid = nextid, nobr = nobr, noembed = noembed, noframes = noframes, param = param, plaintext = plaintext, rb = rb, rtc = rtc, spacer = spacer, strike = strike, tt = tt, xmp = xmp })
-  new(acronym: HTMLElement, applet: HTMLUnknownElement, basefont: HTMLElement, bgsound: HTMLUnknownElement, big: HTMLElement, blink: HTMLUnknownElement, center: HTMLElement, dir: HTMLDirectoryElement, font: HTMLFontElement, frame: HTMLFrameElement, frameset: HTMLFrameSetElement, isindex: HTMLUnknownElement, keygen: HTMLUnknownElement, listing: HTMLPreElement, marquee: HTMLMarqueeElement, menuitem: HTMLElement, multicol: HTMLUnknownElement, nextid: HTMLUnknownElement, nobr: HTMLElement, noembed: HTMLElement, noframes: HTMLElement, param: HTMLParamElement, plaintext: HTMLElement, rb: HTMLElement, rtc: HTMLElement, spacer: HTMLUnknownElement, strike: HTMLElement, tt: HTMLElement, xmp: HTMLPreElement);
+type interface HTMLElementDeprecatedTagNameMap {
   get acronym(): HTMLElement;
-  set acronym(value: HTMLElement);
   get applet(): HTMLUnknownElement;
-  set applet(value: HTMLUnknownElement);
   get basefont(): HTMLElement;
-  set basefont(value: HTMLElement);
   get bgsound(): HTMLUnknownElement;
-  set bgsound(value: HTMLUnknownElement);
   get big(): HTMLElement;
-  set big(value: HTMLElement);
   get blink(): HTMLUnknownElement;
-  set blink(value: HTMLUnknownElement);
   get center(): HTMLElement;
-  set center(value: HTMLElement);
   get dir(): HTMLDirectoryElement;
-  set dir(value: HTMLDirectoryElement);
   get font(): HTMLFontElement;
-  set font(value: HTMLFontElement);
   get frame(): HTMLFrameElement;
-  set frame(value: HTMLFrameElement);
   get frameset(): HTMLFrameSetElement;
-  set frameset(value: HTMLFrameSetElement);
   get isindex(): HTMLUnknownElement;
-  set isindex(value: HTMLUnknownElement);
   get keygen(): HTMLUnknownElement;
-  set keygen(value: HTMLUnknownElement);
   get listing(): HTMLPreElement;
-  set listing(value: HTMLPreElement);
   get marquee(): HTMLMarqueeElement;
-  set marquee(value: HTMLMarqueeElement);
   get menuitem(): HTMLElement;
-  set menuitem(value: HTMLElement);
   get multicol(): HTMLUnknownElement;
-  set multicol(value: HTMLUnknownElement);
   get nextid(): HTMLUnknownElement;
-  set nextid(value: HTMLUnknownElement);
   get nobr(): HTMLElement;
-  set nobr(value: HTMLElement);
   get noembed(): HTMLElement;
-  set noembed(value: HTMLElement);
   get noframes(): HTMLElement;
-  set noframes(value: HTMLElement);
   get param(): HTMLParamElement;
-  set param(value: HTMLParamElement);
   get plaintext(): HTMLElement;
-  set plaintext(value: HTMLElement);
   get rb(): HTMLElement;
-  set rb(value: HTMLElement);
   get rtc(): HTMLElement;
-  set rtc(value: HTMLElement);
   get spacer(): HTMLUnknownElement;
-  set spacer(value: HTMLUnknownElement);
   get strike(): HTMLElement;
-  set strike(value: HTMLElement);
   get tt(): HTMLElement;
-  set tt(value: HTMLElement);
   get xmp(): HTMLPreElement;
-  set xmp(value: HTMLPreElement);
 }
 
 interface SVGElementTagNameMap {
@@ -47212,71 +47175,38 @@ interface SVGElementTagNameMap {
   set view(value: SVGViewElement);
 }
 
-interface MathMLElementTagNameMap {
-  @js(object = { a = a, annotation = annotation, "annotation-xml" = annotationXml, maction = maction, math = math, merror = merror, mfrac = mfrac, mi = mi, mmultiscripts = mmultiscripts, mn = mn, mo = mo, mover = mover, mpadded = mpadded, mphantom = mphantom, mprescripts = mprescripts, mroot = mroot, mrow = mrow, ms = ms, mspace = mspace, msqrt = msqrt, mstyle = mstyle, msub = msub, msubsup = msubsup, msup = msup, mtable = mtable, mtd = mtd, mtext = mtext, mtr = mtr, munder = munder, munderover = munderover, semantics = semantics })
-  new(a: MathMLElement, annotation: MathMLElement, annotationXml: MathMLElement, maction: MathMLElement, math: MathMLElement, merror: MathMLElement, mfrac: MathMLElement, mi: MathMLElement, mmultiscripts: MathMLElement, mn: MathMLElement, mo: MathMLElement, mover: MathMLElement, mpadded: MathMLElement, mphantom: MathMLElement, mprescripts: MathMLElement, mroot: MathMLElement, mrow: MathMLElement, ms: MathMLElement, mspace: MathMLElement, msqrt: MathMLElement, mstyle: MathMLElement, msub: MathMLElement, msubsup: MathMLElement, msup: MathMLElement, mtable: MathMLElement, mtd: MathMLElement, mtext: MathMLElement, mtr: MathMLElement, munder: MathMLElement, munderover: MathMLElement, semantics: MathMLElement);
+type interface MathMLElementTagNameMap {
   get a(): MathMLElement;
-  set a(value: MathMLElement);
   get annotation(): MathMLElement;
-  set annotation(value: MathMLElement);
   get "annotation-xml"(): MathMLElement;
-  set "annotation-xml"(value: MathMLElement);
   get maction(): MathMLElement;
-  set maction(value: MathMLElement);
   get math(): MathMLElement;
-  set math(value: MathMLElement);
   get merror(): MathMLElement;
-  set merror(value: MathMLElement);
   get mfrac(): MathMLElement;
-  set mfrac(value: MathMLElement);
   get mi(): MathMLElement;
-  set mi(value: MathMLElement);
   get mmultiscripts(): MathMLElement;
-  set mmultiscripts(value: MathMLElement);
   get mn(): MathMLElement;
-  set mn(value: MathMLElement);
   get mo(): MathMLElement;
-  set mo(value: MathMLElement);
   get mover(): MathMLElement;
-  set mover(value: MathMLElement);
   get mpadded(): MathMLElement;
-  set mpadded(value: MathMLElement);
   get mphantom(): MathMLElement;
-  set mphantom(value: MathMLElement);
   get mprescripts(): MathMLElement;
-  set mprescripts(value: MathMLElement);
   get mroot(): MathMLElement;
-  set mroot(value: MathMLElement);
   get mrow(): MathMLElement;
-  set mrow(value: MathMLElement);
   get ms(): MathMLElement;
-  set ms(value: MathMLElement);
   get mspace(): MathMLElement;
-  set mspace(value: MathMLElement);
   get msqrt(): MathMLElement;
-  set msqrt(value: MathMLElement);
   get mstyle(): MathMLElement;
-  set mstyle(value: MathMLElement);
   get msub(): MathMLElement;
-  set msub(value: MathMLElement);
   get msubsup(): MathMLElement;
-  set msubsup(value: MathMLElement);
   get msup(): MathMLElement;
-  set msup(value: MathMLElement);
   get mtable(): MathMLElement;
-  set mtable(value: MathMLElement);
   get mtd(): MathMLElement;
-  set mtd(value: MathMLElement);
   get mtext(): MathMLElement;
-  set mtext(value: MathMLElement);
   get mtr(): MathMLElement;
-  set mtr(value: MathMLElement);
   get munder(): MathMLElement;
-  set munder(value: MathMLElement);
   get munderover(): MathMLElement;
-  set munderover(value: MathMLElement);
   get semantics(): MathMLElement;
-  set semantics(value: MathMLElement);
 }
 
 @js(instance = [animate, animateMotion, animateTransform, circle])

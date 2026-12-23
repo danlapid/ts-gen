@@ -660,14 +660,21 @@ pub(crate) fn lookup_unread(g: &Dts, map: &Keyed) -> bool {
 
 /// No issue yet, closed by its name: whether the part a text is grown by
 /// keys only the maps it declares itself, with no bound on a generic's
-/// type parameter. An interface nothing reaches is kept whole, and so is
-/// `Record`, the bound of a generic nothing reaches. The first
-/// declaration that exists at runtime to name one decides what it is, so
-/// keyed by one that is added it is a `type interface`, which has
-/// properties and no member to call, so the names of its members are
-/// gone, which `names-grow` holds of no addition.
+/// type parameter, which the producer reads no key of. An interface
+/// that nothing reached keys is whole. The first declaration reached
+/// to key one makes it a `type interface`, which has properties and no
+/// member to call, so keyed by one that is added the names of its
+/// members are gone, which `names-grow` holds of no addition.
 pub(crate) fn keys_its_own() -> bool {
     open(Gap::KeyedByAddition)
+}
+
+/// The same gap: whether a text that is grown indexes no dictionary by
+/// a literal. An index makes a map of a dictionary nothing names as a
+/// value, once what it is written in is reached: an alias of the first
+/// part, by a variable that is added.
+pub(crate) fn no_index(g: &Dts) -> bool {
+    g.grown && open(Gap::KeyedByAddition)
 }
 
 /// #295 to #300, #320: for Rust, no rest after a parameter of `params`

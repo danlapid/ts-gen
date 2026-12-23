@@ -864,7 +864,7 @@ impl<'a> Validator<'a> {
         if stated.is_empty() {
             return;
         }
-        let reach = crate::reach::reach(self.ir, &self.libs, crate::reach::Roots::Stated);
+        let reach = crate::reach::reach(self.ir, &self.libs);
         for (lib, loc, span) in stated {
             if reach.bits_in(lib, &loc) & crate::reach::VALUE == 0 {
                 continue;

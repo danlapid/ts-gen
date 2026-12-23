@@ -12,7 +12,6 @@ use std::collections::{HashMap, HashSet};
 use ts_gen_abi::ir as abi;
 use ts_gen_abi::ir::JsEntries;
 use ts_gen_abi::naming;
-use ts_gen_abi::reach::{KEYED, PROPS, VALUE};
 use ts_gen_abi::resolve::Location;
 use ts_gen_abi::text::print_type;
 
@@ -445,8 +444,6 @@ impl<'a> Lowerer<'a> {
             } else if kind != interface && extends.as_ref() == Some(&r) {
                 // A merged interface names the class's parent again.
             } else if kind != interface {
-                let hcx = cx.at(h.scope);
-                self.unstated_when([&h.type_ref], &hcx, VALUE | KEYED | PROPS);
                 self.warn(format!(
                     "`{}` extends `{}` after another class: a class has one prototype chain, so it is left out",
                     c.js_name,
@@ -957,7 +954,7 @@ impl<'a> Lowerer<'a> {
             TypeRef::KeyOf(_)
             | TypeRef::IndexedAccess(..)
             | TypeRef::Mapped(_)
-            | TypeRef::Unresolved(..) => false,
+            | TypeRef::Unresolved(_) => false,
             TypeRef::Boolean
             | TypeRef::Number
             | TypeRef::String
@@ -1481,7 +1478,6 @@ impl<'a> Lowerer<'a> {
                             ),
                             _ => String::new(),
                         };
-                        self.unstated([c], &cx);
                         self.warn(format!(
                             "`{at}{} extends {}`: only a class, interface or enum bounds a type parameter{copy}, so it is unbounded",
                             p.name,
@@ -1539,11 +1535,7 @@ impl<'a> Lowerer<'a> {
         };
         match self.ty(path.as_ref().unwrap_or(t), cx) {
             abi::Type::Named(r) => Some(r),
-            // No parent of the IR's: what it was is still the heir's.
-            _ => {
-                self.unstated_when([t], cx, VALUE | KEYED | PROPS);
-                None
-            }
+            _ => None,
         }
     }
 
@@ -1670,11 +1662,6 @@ impl<'a> Lowerer<'a> {
                             .zip(&c.type_params)
                             .all(|(a, p)| *a == TypeRef::ident(&p.name)) =>
                     {
-                        // The class's own bounds are the IR's, not what
-                        // these are bounded and defaulted by.
-                        let written = c.type_params.iter();
-                        let written = written.flat_map(|p| p.constraint.iter().chain(&p.default));
-                        self.unstated(written, &cx);
                         let mut subst = (*cx.subst).clone();
                         for (p, t) in c.type_params.iter().zip(&this.args) {
                             subst.insert(p.name.clone(), t.clone());
@@ -1704,7 +1691,6 @@ impl<'a> Lowerer<'a> {
                     abi::Type::Str => abi::Type::Str,
                     abi::Type::Scalar(abi::Scalar::F64) => abi::Type::Scalar(abi::Scalar::U32),
                     _ => {
-                        self.unstated([&i.key_type, &i.value_type], &cx);
                         let owner = cx.owner.as_deref().unwrap_or("<anonymous>");
                         let message = format!(
                             "`{owner}[{}]`: an index signature keyed by neither string nor number is not lowered",
@@ -1933,10 +1919,6 @@ impl<'a> Lowerer<'a> {
                     return Vec::new();
                 }
                 None => {
-                    for f in &v.constructs {
-                        let types = f.params.iter().map(|p| &p.type_ref);
-                        self.unstated(types.chain([&f.return_type]), &cx.at(f.body_scope));
-                    }
                     let message = format!(
                         "`{}`: construct signatures returning other than a class or interface are not lowered",
                         v.js_name
@@ -2106,11 +2088,6 @@ impl<'a> Lowerer<'a> {
                     .zip(&f.type_params)
                     .all(|(a, p)| *a == TypeRef::ident(&p.name))
             {
-                // They are the type's own, whose bounds the IR has: not
-                // what these are bounded and defaulted by.
-                let written = f.type_params.iter();
-                let written = written.flat_map(|p| p.constraint.iter().chain(&p.default));
-                self.unstated(written, &cx);
                 let mut subst = (*cx.subst).clone();
                 for (p, t) in f.type_params.iter().zip(&args) {
                     subst.insert(p.name.clone(), t.clone());
@@ -2356,7 +2333,6 @@ impl<'a> Lowerer<'a> {
         doc: Option<String>,
         cx: &Tcx,
     ) -> Vec<Overload> {
-        let cx = &cx.owning(tparams);
         let keyed = match form {
             Form::Method(_) => self.keyed_sig(&sig, ret, cx),
             _ => None,
@@ -2547,7 +2523,6 @@ impl<'a> Lowerer<'a> {
                 decl: cx.decl.clone(),
                 copied: cx.copied,
                 holder: cx.holder.clone(),
-                own: cx.own.clone(),
                 ..Tcx::new(sig.scope, &place, &key)
             };
             let mut own = self.tparams_in(&kept, &read, Some(&key), None);

@@ -613,8 +613,12 @@ class Socket {
   parameter is, so `Socket<SocketEventMap>` names a map where `Socket<M>`
   only keys and indexes `M`, and an alias is named as the type it stands
   for. A declaration that passes its parameter on names it as what it
-  is passed to does, and a parameter that nothing names, round whatever
-  declarations pass it to each other, is a value's.
+  is passed to does, and one whose parameter nothing names, round
+  whatever declarations pass it to each other, says nothing of its
+  argument: no value the IR states crosses as it. A parameter's bound
+  and default are named as the parameter is, and those of a signature's
+  own parameter as a value's besides: a value of what a call infers it
+  to be crosses.
 * Named where a value crosses, it is a validation error: a parameter, a
   result, a property, an element, a payload, a parent of a class or of an
   interface a value is one of, and the type an index states (`M[K] =
@@ -626,8 +630,9 @@ class Socket {
 * `@feature` and `@deprecated` state what they do of any declaration
   ([Features and deprecation](#features-and-deprecation)).
 
-A producer states it of an interface that what exists at runtime
-reaches only as a map ([LOWERING.md](LOWERING.md#reach)), and a
+A producer states it of an interface that its source names only as a
+map ([LOWERING.md](LOWERING.md#reach)), and answers for what the source
+names that the IR doesn't state: the IR is held to what it states. A
 generator declares of it what its language needs to name the map: no
 constructor, no property and no conversion.
 

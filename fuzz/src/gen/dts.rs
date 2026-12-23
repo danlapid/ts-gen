@@ -13,9 +13,9 @@
 //! The keyed shapes (`K extends keyof M`, LOWERING.md, "Reach") are the
 //! one place a declaration is read before it's written: a map is put
 //! before what keys it or after, as TypeScript reads either. The erased
-//! shapes (LOWERING.md, "What the IR doesn't state") name such a map
-//! where the IR states less than is written, in a declaration that exists
-//! at runtime, so the map is a value all the same.
+//! shapes name such a map where the IR states less than is written, in a
+//! declaration that exists at runtime: the source names it a value, so
+//! the map is one all the same.
 
 use std::fmt::{self, Write as _};
 
@@ -414,6 +414,8 @@ pub struct Dts<'s, 'a> {
     pub(crate) nested: bool,
     /// The `BASE` declarations a type names.
     base: [bool; BASE.len()],
+    /// The text is one that is grown by a second part.
+    pub(crate) grown: bool,
     /// The type parameter in scope.
     pub(crate) tparam: Option<&'static str>,
     /// The namespace being written, which qualifies its declarations.
@@ -509,6 +511,7 @@ pub fn featured(src: &mut Source, target: For) -> String {
 /// the first declares.
 pub fn grown(src: &mut Source, target: For, extend: bool) -> (String, String) {
     let mut g = Dts::new(src, target);
+    g.grown = true;
     for _ in 0..1 + g.src.count(3) {
         let d = g.decl();
         g.push(d);
@@ -567,6 +570,7 @@ impl<'s, 'a> Dts<'s, 'a> {
             inside: 0,
             nested: false,
             base: [false; BASE.len()],
+            grown: false,
             tparam: None,
             namespace: None,
             depth: 0,
@@ -744,7 +748,7 @@ impl<'s, 'a> Dts<'s, 'a> {
                 let props = &self.dicts[d].props;
                 let key = props[self.src.below(props.len())].name.clone();
                 let t = Ty::Index(Box::new(Ty::named(&self.dicts[d].name)), key);
-                match gaps::index_unread(self, &t) {
+                match gaps::index_unread(self, &t) || gaps::no_index(self) {
                     true => Ty::named("A"),
                     false => t,
                 }
@@ -1767,9 +1771,12 @@ impl Dts<'_, '_> {
 /// less than is written, and how many of them there were at first.
 const ERASED: usize = 29;
 const FIRST: usize = 16;
+/// The one that names the map as the argument of a generic that only
+/// keys it: a map there too, which the IR that states less validates as.
+const PASSED_ON: usize = 25;
 
-/// The erased shapes (LOWERING.md, "What the IR doesn't state"): a
-/// function, a class or a variable, which exist at runtime, names a map
+/// The erased shapes (LOWERING.md, "Reach"): a function, a class or a
+/// variable, which exist at runtime, names a map
 /// only where the lowering reads a type as less than it is written. The
 /// map is a value for it, so an `interface` of the IR however it is
 /// keyed. They are drawn after the keyed shapes, whose maps they name.
@@ -1801,7 +1808,9 @@ impl Dts<'_, '_> {
                 self.items.insert(at, decl);
                 to += 1;
             }
-            self.whole.push(map.ty);
+            if shape != PASSED_ON {
+                self.whole.push(map.ty);
+            }
         }
         to
     }
@@ -2001,8 +2010,9 @@ impl Dts<'_, '_> {
             }
             // A class's type parameter that a `this` parameter alone
             // names, as the argument of a generic that keys its own:
-            // nothing the IR states names it, so its argument is a value.
-            25 => {
+            // nothing the IR states names it, and no value of its
+            // argument crosses.
+            PASSED_ON => {
                 let (keyed, class) = (self.fresh("Ke"), self.fresh("Ke"));
                 let (key, method) = (self.member("q"), self.member("n"));
                 let (variable, bound) = (self.member("w"), bound(self));

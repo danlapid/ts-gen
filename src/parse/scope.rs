@@ -144,12 +144,6 @@ impl TypeScope {
         }
     }
 
-    /// The type parameters bound in this scope only.
-    pub(crate) fn type_params(&self) -> impl Iterator<Item = &String> {
-        let bound = |(_, b): &(&String, &Binding)| !matches!(b, Binding::Declared(_));
-        self.names.iter().filter(bound).map(|(name, _)| name)
-    }
-
     /// Look up any binding in this scope only (not parent scopes).
     pub fn get_binding(&self, name: &str) -> Option<Binding> {
         self.names.get(name).copied()
@@ -169,19 +163,6 @@ pub struct ScopeArena {
     /// scope, a property's declaration's) and JS name, so `--annotate` can
     /// carry the tag from a side file.
     nullish: std::collections::HashSet<(ScopeId, String)>,
-    /// The types of what the parse reads nothing of (a member with a
-    /// computed key, a call signature, a class's `implements`), by the
-    /// scope of the declaration each is written in. The IR producer notes
-    /// what they name ([`crate::lower`]).
-    unstated: Vec<(ScopeId, crate::ir::TypeRef)>,
-    /// Those of them a scope reads from where they are written, each
-    /// with that scope after its own: an evaluation copies the members
-    /// of a declaration, or the type of an alias, to where it is used.
-    held: Vec<(ScopeId, ScopeId, crate::ir::TypeRef)>,
-    /// The scope of each block of a class, an interface or an alias, with
-    /// the scope it is declared in and its name there: a merged
-    /// declaration has a block for each time it is written.
-    blocks: HashMap<ScopeId, (ScopeId, String)>,
     /// Instance methods keyed by a well-known symbol (`[Symbol.iterator]`),
     /// by the scope their declaration is declared in and its name. Only the
     /// IR producer reads them.
@@ -206,27 +187,9 @@ pub struct ScopeArena {
     /// any file: a query of one of them names it. Only the IR producer
     /// reads them.
     aliases: HashMap<String, Vec<String>>,
-}
-
-thread_local! {
-    static UNNOTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Runs `parse` with nothing noted of the types it reads less of than is
-/// written (`ScopeArena::unstated`). What is noted says which interfaces
-/// are values and nothing else of the IR, which the tests hold a lowering
-/// to by parsing both ways.
-#[doc(hidden)]
-pub fn without_unstated<R>(parse: impl FnOnce() -> R) -> R {
-    /// Notes again as before, where `parse` panics too.
-    struct Noting(bool);
-    impl Drop for Noting {
-        fn drop(&mut self) {
-            UNNOTED.with(|unnoted| unnoted.set(self.0));
-        }
-    }
-    let _noting = Noting(UNNOTED.with(|unnoted| unnoted.replace(true)));
-    parse()
+    /// The scope each statement is populated in, by its file's scope and
+    /// where it starts: what its names resolve from ([`crate::parse::maps`]).
+    statements: HashMap<(ScopeId, u32), ScopeId>,
 }
 
 impl ScopeArena {
@@ -237,14 +200,12 @@ impl ScopeArena {
             erased_bounds: HashMap::new(),
             nullish: Default::default(),
             symbol_members: HashMap::new(),
-            unstated: Vec::new(),
-            held: Vec::new(),
-            blocks: HashMap::new(),
             key_params: HashMap::new(),
             keyed: HashMap::new(),
             module_docs: Default::default(),
             queried: Default::default(),
             aliases: HashMap::new(),
+            statements: HashMap::new(),
         }
     }
 
@@ -283,6 +244,28 @@ impl ScopeArena {
                 aliases.push(alias.to_string());
             }
         }
+    }
+
+    /// The names a file imports, exports or aliases as `alias`.
+    pub(crate) fn aliased(&self, alias: &str) -> Vec<&String> {
+        let named = |(_, aliases): &(&String, &Vec<String>)| aliases.iter().any(|a| a == alias);
+        self.aliases
+            .iter()
+            .filter(named)
+            .map(|(name, _)| name)
+            .collect()
+    }
+
+    /// Notes that the statement starting at `start`, in the file whose
+    /// scope is `file`, is populated in `scope`.
+    pub(crate) fn note_statement(&mut self, file: ScopeId, start: u32, scope: ScopeId) {
+        self.statements.insert((file, start), scope);
+    }
+
+    /// The scope the statement starting at `start`, in the file whose
+    /// scope is `file`, is populated in, if it is.
+    pub(crate) fn statement(&self, file: ScopeId, start: u32) -> Option<ScopeId> {
+        self.statements.get(&(file, start)).copied()
     }
 
     /// Takes the queries and the aliases of `other` as its own, as a side
@@ -425,85 +408,6 @@ impl ScopeArena {
         let id = ScopeId(self.scopes.len() as u32);
         self.scopes.push(TypeScope::new(None));
         id
-    }
-
-    /// Notes `types`, written in `scope`, as read as less than they say,
-    /// or as nothing: those that name something.
-    pub(crate) fn note_unstated(
-        &mut self,
-        scope: ScopeId,
-        types: impl IntoIterator<Item = crate::ir::TypeRef>,
-    ) {
-        if self.notes_nothing() {
-            return;
-        }
-        let types = types.into_iter().filter(crate::ir::TypeRef::names);
-        self.unstated.extend(types.map(|t| (scope, t)));
-    }
-
-    /// Notes `types`, written in `scope`, as read as less than they say
-    /// in `held` too, which reads them from there: each names what it
-    /// does in `scope`, and a type parameter where it is one of `held`.
-    pub(crate) fn note_held(
-        &mut self,
-        scope: ScopeId,
-        held: ScopeId,
-        types: impl IntoIterator<Item = crate::ir::TypeRef>,
-    ) {
-        if self.notes_nothing() {
-            return;
-        }
-        let types = types.into_iter().filter(crate::ir::TypeRef::names);
-        self.held.extend(types.map(|t| (scope, held, t)));
-    }
-
-    pub(crate) fn held(&self) -> &[(ScopeId, ScopeId, crate::ir::TypeRef)] {
-        &self.held
-    }
-
-    /// The scope whose type parameter `name` is in `scope`.
-    pub(crate) fn param_owner(&self, scope: ScopeId, name: &str) -> Option<ScopeId> {
-        for s in self.chain(scope) {
-            match self.get(s).get_binding(name) {
-                Some(Binding::TypeParam) => return Some(s),
-                Some(Binding::Declared(_) | Binding::Erased(_)) => return None,
-                None => {}
-            }
-        }
-        None
-    }
-
-    /// Notes `block` as the scope of a block of the declaration `name`
-    /// of `within`.
-    pub(crate) fn note_block(&mut self, block: ScopeId, within: ScopeId, name: &str) {
-        self.blocks.insert(block, (within, name.to_string()));
-    }
-
-    /// The declaration `scope` is a block of, by the scope it is declared
-    /// in and its name.
-    pub(crate) fn block(&self, scope: ScopeId) -> Option<(ScopeId, &str)> {
-        let (within, name) = self.blocks.get(&scope)?;
-        Some((*within, name))
-    }
-
-    /// Whether nothing is noted ([`without_unstated`]).
-    pub(crate) fn notes_nothing(&self) -> bool {
-        UNNOTED.with(|unnoted| unnoted.get())
-    }
-
-    pub(crate) fn unstated(&self) -> &[(ScopeId, crate::ir::TypeRef)] {
-        &self.unstated
-    }
-
-    /// Whether `scope` is one declarations are made in, a file's, a
-    /// module's or a namespace's, and no declaration's own.
-    pub(crate) fn declares(&self, scope: ScopeId) -> bool {
-        let scope = self.get(scope);
-        let declared = |b: &Binding| matches!(b, Binding::Declared(_));
-        scope.file.is_some()
-            || scope.exports.is_some()
-            || !scope.namespaces.is_empty()
-            || scope.names.values().any(declared)
     }
 
     /// Create a child scope with the given parent.
@@ -758,20 +662,6 @@ pub struct PendingImport {
 mod tests {
     use super::*;
     use crate::context::GlobalContext;
-
-    #[test]
-    fn a_parse_that_panics_with_nothing_noted_leaves_notes_noted() {
-        let arena = ScopeArena::new();
-        let unwound = std::panic::catch_unwind(|| without_unstated(|| panic!("parse")));
-        assert!(unwound.is_err());
-        assert!(!arena.notes_nothing());
-        // One inside another notes nothing until the outer is done.
-        without_unstated(|| {
-            without_unstated(|| assert!(arena.notes_nothing()));
-            assert!(arena.notes_nothing());
-        });
-        assert!(!arena.notes_nothing());
-    }
 
     fn make_iface_decl(name: &str, scope: ScopeId) -> crate::ir::TypeDeclaration {
         crate::ir::TypeDeclaration {

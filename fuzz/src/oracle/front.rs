@@ -13,7 +13,7 @@ use ts_gen_abi::ir::*;
 use ts_gen_abi::key::{Declared, Keyed, Keys, Role};
 use ts_gen_abi::resolve::{Context, Target, TypeDecl};
 use ts_gen_abi::validate::validate;
-use ts_gen_abi::{reach, text, union};
+use ts_gen_abi::{text, union};
 
 use crate::gen::dts::{self, For};
 use crate::{gaps, stage, Failure, Oracle, Source};
@@ -215,9 +215,9 @@ fn maps(items: &[Decl], at: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-/// LOWERING.md, "Reach": an interface is a `type interface` by how what
-/// exists at runtime reaches it, which the order its text declares it
-/// and what names it in doesn't change. `reversed` is the text of `ir`
+/// LOWERING.md, "Reach": an interface is a `type interface` by how the
+/// source names it, which the order its text declares it and what names
+/// it in doesn't change. `reversed` is the text of `ir`
 /// with its declarations in the reverse order: it lowers to an IR that
 /// validates, with the same `type interface`s.
 fn ordered(ir: &Ir, reversed: &str, strict: bool) -> Result<(), Failure> {
@@ -252,9 +252,9 @@ fn ordered(ir: &Ir, reversed: &str, strict: bool) -> Result<(), Failure> {
     ))
 }
 
-/// LOWERING.md, "What the IR doesn't state": a map that a function, a
-/// class or a variable names where the IR states less than is written
-/// is a value all the same. Gives each map of `whole`, the ones a text
+/// LOWERING.md, "Reach": a map that a function, a class or a variable
+/// names where the IR states less than is written is a value all the
+/// same. Gives each map of `whole`, the ones a text
 /// names so, that `ir` states a `type interface`.
 fn reduced(ir: &Ir, whole: &[String]) -> Vec<(&'static str, String)> {
     let mut stated = BTreeSet::new();
@@ -264,48 +264,6 @@ fn reduced(ir: &Ir, whole: &[String]) -> Vec<(&'static str, String)> {
     let what = "a map named where the IR states less than is written is a `type interface`";
     let line = |name: &String| format!("`{name}` is a `type interface`");
     reduced.into_iter().map(|name| (what, line(name))).collect()
-}
-
-/// The interface `c` as the `type interface` the lowering states where it
-/// is reached as a map alone.
-fn as_map(c: &Class) -> Class {
-    let mut map = c.clone();
-    reach::as_map(&mut map);
-    map
-}
-
-/// LOWERING.md, "What the IR doesn't state": what the parse notes of a
-/// type it reads as less than is written says which interfaces are
-/// values, and nothing else of the IR. `unnoted` is the IR of `kept`'s
-/// text with nothing noted. Gives each declaration of `kept` that it has
-/// another of in its place, but for an `interface` that is there the
-/// `type interface` it reduces to: its properties, and nothing else of
-/// its members.
-fn noted(kept: &[Decl], unnoted: &[Decl]) -> Vec<(&'static str, String)> {
-    let what = "what the parse notes changes more of the IR than which interfaces are values";
-    if kept.len() != unnoted.len() {
-        let (kept, unnoted) = (kept.len(), unnoted.len());
-        let line = format!("{kept} declarations are {unnoted} with nothing noted");
-        return vec![(what, line)];
-    }
-    let mut out = Vec::new();
-    for (x, y) in kept.iter().zip(unnoted) {
-        match (x, y) {
-            _ if x == y => {}
-            (Decl::Namespace(x), Decl::Namespace(y)) if x.name == y.name => {
-                out.extend(noted(&x.items, &y.items))
-            }
-            (Decl::Module(x), Decl::Module(y)) if x.spec == y.spec => {
-                out.extend(noted(&x.items, &y.items))
-            }
-            (Decl::Class(x), Decl::Class(y)) if !x.type_level && as_map(x) == *y => {}
-            _ => {
-                let (x, y) = (decl_text(x), decl_text(y));
-                out.push((what, format!("{x}\n  is, with nothing noted:\n{y}")));
-            }
-        }
-    }
-    out
 }
 
 fn lower_total(src: &mut Source) -> Result<(), Failure> {
@@ -321,8 +279,6 @@ fn lower_total(src: &mut Source) -> Result<(), Failure> {
         let mut unsound = unsound(&ir);
         unsound.extend(unread(&dts, &ir));
         unsound.extend(reduced(&ir, &whole));
-        let unnoted = ts_gen::parse::scope::without_unstated(|| lower(&dts, strict))?;
-        unsound.extend(noted(&ir.items, &unnoted.items));
         let Some((what, _)) = unsound.first() else {
             stage(&reversed);
             ordered(&ir, &reversed, strict)?;
@@ -1615,7 +1571,7 @@ declare function k<K extends keyof M>(k: K): void;
 declare function f(x: unknown): x is M;
 ";
 
-    /// What `NAMED` would lower to with nothing noted of the predicate:
+    /// What `NAMED` would lower to were the predicate not read:
     /// `M` as what keys it reaches it, a map alone.
     const REDUCED: &str = "ir 1;
 
@@ -1650,49 +1606,5 @@ f(x: Any): bool throws;
         assert_eq!(reduced(&ir, &[]), []);
         let lowered = lower(NAMED, false).unwrap();
         assert_eq!(reduced(&lowered, &whole), []);
-    }
-
-    /// `noted` passes two IRs that differ in `M` alone, an `interface` of
-    /// the one and a `type interface` of the other, which is what the
-    /// producer lowers the text to with nothing noted. It finds a
-    /// function that differs too, an interface that is a `type
-    /// interface` only with the notes kept, a `type interface` that
-    /// isn't the properties of the whole one, and a declaration more.
-    #[test]
-    fn what_is_noted_changes_only_what_is_a_value() {
-        let kept = lower(NAMED, false).unwrap();
-        let reduced = text::parse(REDUCED).unwrap();
-        assert_eq!(noted(&kept.items, &reduced.items), []);
-        assert_eq!(noted(&kept.items, &kept.items), []);
-        let unnoted = ts_gen::parse::scope::without_unstated(|| lower(NAMED, false)).unwrap();
-        assert_eq!(text::print(&unnoted), text::print(&reduced));
-
-        let other = REDUCED.replace("f(x: Any): bool throws;", "f(x: Any): str throws;");
-        let other = text::parse(&other).unwrap();
-        let found: Vec<String> = noted(&kept.items, &other.items)
-            .into_iter()
-            .map(|(_, e)| e)
-            .collect();
-        let line = "f(x: Any): bool throws;\n  is, with nothing noted:\nf(x: Any): str throws;";
-        assert_eq!(found, [line]);
-
-        let found = noted(&reduced.items, &kept.items);
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].1.starts_with("type interface M {"), "{found:?}");
-
-        // A `type interface` that isn't the properties of the whole one:
-        // one fewer, and one of another type.
-        for (property, other) in [("  get b(): E;\n", ""), ("get b(): E;", "get b(): str;")] {
-            let other = text::parse(&REDUCED.replace(property, other)).unwrap();
-            let found = noted(&kept.items, &other.items);
-            assert_eq!(found.len(), 1, "{found:?}");
-            assert!(found[0].1.starts_with("interface M {"), "{found:?}");
-            assert!(found[0].1.contains("nothing noted:\ntype interface M {"));
-        }
-
-        let found = noted(&kept.items, &reduced.items[1..]);
-        let line = "4 declarations are 3 with nothing noted";
-        assert_eq!(found.len(), 1, "{found:?}");
-        assert_eq!(found[0].1, line);
     }
 }

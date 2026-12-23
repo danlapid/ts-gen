@@ -24,8 +24,7 @@
 //! The members are what libraries declare of such a generic: state
 //! stores, forms, query builders, event emitters, schemas and the
 //! handlers of workers-types, then each position a type parameter is
-//! written in, and the ones the lowering reads as less than is written
-//! (LOWERING.md, "What the IR doesn't state").
+//! written in, and the ones the lowering reads as less than is written.
 
 use crate::source::Source;
 

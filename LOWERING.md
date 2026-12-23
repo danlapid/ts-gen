@@ -3839,12 +3839,12 @@ interface Sized { … }            // size?
 
 ## Reach
 
-What a declaration binds follows from how what exists at runtime
-reaches it. A class, a function and a variable are there to call; an
-interface is only what a signature says of a value, and a map
-(`WebSocketEventMap`, `HTMLElementTagNameMap`) is one that no value ever
-is. The producer walks the IR from what is real, and states an interface
-the walk reaches only as a map a [`type
+What an interface binds follows from how the declarations name it. A
+class, a function and a variable are there to call; an interface is only
+what a signature says of a value, and a map (`WebSocketEventMap`,
+`HTMLElementTagNameMap`) is one that no value ever is. The producer
+reads every reference the source writes, and states an interface that
+is only ever keyed or indexed a [`type
 interface`](IR.md#type-interfaces): its properties, for `keyof` and an
 index to read, and nothing a value would need.
 
@@ -3885,105 +3885,144 @@ class Socket {
 }
 ```
 
-`Socket` is real. Its `options` parameter takes a `ListenOptions`, which
-is so a value: the dictionary it was, with its constructor and setter.
-`SocketEventMap` is named by the `keyof` and by the index alone, and has
-lost its `new` and its setters; the index reads `CloseEvent` and
-`Event`, which a listener is called with, so they are values.
+The `options` parameter is a reference to `ListenOptions` where a value
+is typed, so it is the dictionary it was, with its constructor and
+setter. `SocketEventMap` is written twice, as the operand of a `keyof`
+and as the object of an index, and has lost its `new` and its setters.
+`CloseEvent` and `Event` are written as its properties' types, which is
+where a value is typed: what an index reads is a value.
 
-**Roots** are what exists at runtime, and nothing else:
+**A reference is a value's** wherever it is written, but for four
+places:
 
-* a global: a function, a variable or a constant of the top level, of a
-  namespace or of a `declare module`, and a class. An interface or an
-  enum that has a JS value of its own is one too: a static, or a
-  constructor that calls one (an interface merged with a `declare var`,
-  see [`var X: { new(...): T }` patterns](#var-x--new-t--patterns));
-* an import, a declaration of a `declare module`, by the same rule;
-* an export, what [`--provides`](#--provides-results) states the module
-  gives to JS;
-* what a type of one of these names that the IR states less than was
-  written of ([What the IR doesn't state](#what-the-ir-doesnt-state));
-* a declaration the user names one ([Naming a root](#naming-a-root)).
-
-An interface and a type alias are no roots by themselves: nothing of
-them is there at runtime.
-
-**Edges** lead from a reached declaration to what it names:
-
-| edge | from | to |
+| written as | | read as |
 |---|---|---|
-| value | a parameter, a result, a property, a thrown type, a parent (`extends`, `implements`), an associated type's rows, an arm's payload; a callback's parameters and result; the element of an array, a tuple or a promise | the type named, as a value |
-| type-only | `K extends keyof M` | `M`, as a map |
-| type-only | `M[K]` | `M`, as a map |
-| value | `M[K]`, wherever it is written | the types of `M`'s properties, and of its parents' |
-| value | `M[K] = T` | `T`, as the index is reached |
+| the operand of a `keyof` | `K extends keyof M`, `key: keyof M` | a map |
+| the object of an index | `M[K]`, `M["close"]` | a map |
+| a parent of an interface | `interface TaskEventMap extends WireEventMap` | as the interface is: a map's parent is a map |
+| a type argument of a class or an interface | `EventTarget<M>` | as that generic reads its parameter |
 
-* The walk is transitive from the roots, and not syntactic: a member of
-  a declaration is followed only once the declaration is reached as a
-  value. A map's property types are reached where the map is indexed,
-  and not where it is only keyed or only declared.
-* A map reached as one reaches its parents as maps: `interface
-  TaskEventMap extends WireEventMap`, keyed, makes neither a value. A
-  declaration reached as a value reaches its parents as values, so a
-  dictionary that a value-reached dictionary extends is a value however
-  its own keys are named.
-* A type argument is reached as its parameter is named. In `class
-  EventTarget<M> { on<K extends keyof M>(type: K, listener: (e: M[K])
-  => void): void }` the parameter is a map alone, so
-  `EventTarget<WebSocketEventMap>` reaches `WebSocketEventMap` as a map,
-  through `class WebSocket extends EventTarget<WebSocketEventMap>` just
-  as well. A parameter that a member takes or returns is a value, and so
-  is one nothing names: the argument may be what a member the IR doesn't
-  state is typed by. A parameter's constraint and default are reached as
-  the parameter is.
-* How the generics name their parameters is settled for all of them
-  together, as the least that holds of each. One that passes its
-  parameter on names it as what it passes it to does, itself included:
-  `interface Emitter<M> { on<K extends keyof M>(type: K): Emitter<M> }`
-  names `M` as a map alone. A parameter that nothing names round such a
-  cycle (`interface A<T> { b: B<T> }`, `interface B<T> { a: A<T> }`) is
-  a value, as one nothing names is. So the walk reaches the same
-  whatever order the input declares them in.
-* A type alias is the type it stands for, reached as the alias is.
-* The lookup of a chain (`M[K]["inputs"]`) reads a property of a
-  property: `M` is a map and what its properties are typed are values.
-* A lib's ([`--with`](IR.md#lib-irs)) declarations are followed as the
-  IR's are where they are maps and aliases. A lib's class reached as a
-  value isn't followed: the lib binds its own members, and its IR states
-  which of its interfaces are type-level, which the IR that names them
-  is held to. A lib (`--emit-lib`) is walked from its `--root`
-  declarations as well.
-* An interface nothing reaches that extends a lib's `type interface` is
-  one too, and so is what extends it in turn: the lib binds nothing of
-  its map for a value of the heir to have. One a value is typed is an
-  error, which names the root the lib would keep its map whole by
-  (`ts-gen --root Name`, where the lib is lowered).
-* The walk is over the IR as it is written out, after everything else
-  the producer states of it: the type a lookup reads as [with its key
-  erased](#what-a-lookup-reads-as-with-its-key-erased) and the enums of
-  its unions are walked as a reader of the IR walks them, which is what
-  the IR's validator holds a `type interface` to.
+Every other reference is a value's, whatever the lowering makes of the
+type it is written in: a parameter, a result, a property, a parent or an
+`implements` of a class, the element of an array, a bound, a `this`
+parameter, a type predicate, an arm of a conditional type, a call
+signature, a member with a computed key. So the IR that is written out
+decides nothing of it, and a type the IR states less of than was written
+(a conditional type as `Any`, a predicate as `bool`) names what it names
+all the same.
 
-**States.** After the walk each interface is one of three:
+* The `keyof` of a mapped type's keys (`{ [K in keyof M]: … }`) is no
+  such operand: the object is one of `M`'s keys, a value of it where the
+  producer reads the mapped type as its source.
+* A reference written in a type alias is the alias's own, wherever the
+  alias is then written: `type Events = SocketEventMap` beside a `keyof
+  Events` leaves `SocketEventMap` whole. An argument of a generic alias
+  is a value's, as one of a lib's generic is and one of a name that
+  takes no arguments.
+* A property's type is a value's in a map too, so a map of maps
+  (`interface Maps { socket: SocketEventMap }`) keeps the inner one
+  whole.
 
-| reached | it is | binds |
+**A type parameter** of a class or an interface is read the same way: it
+is a map alone where every reference to it is one of the four, and its
+arguments are then read as maps.
+
+```ts
+declare class EventTarget<M> {
+  on<K extends keyof M>(type: K, listener: (e: M[K]) => void): void;
+}
+declare class WebSocket extends EventTarget<WebSocketEventMap> {}
+```
+
+`M` is written under a `keyof` and as the object of an index, so
+`EventTarget<WebSocketEventMap>` reads `WebSocketEventMap` as a map. A
+member that takes or returns `M` (`state(): M`, `set(next: M | (() =>
+M))`, `is(x: unknown): x is M`) makes it a value, and with it every
+argument it is given.
+
+* The parameters and the interfaces are settled together, as the most
+  that holds: each is a map until one reference to it is a value's, and
+  a parameter that turns out a value makes each of its arguments one. A
+  generic that passes its parameter on reads it as what takes it does,
+  itself included: `interface Emitter<M> { on<K extends keyof M>(type:
+  K): Emitter<M> }` reads `M` as a map. The answer is the same whatever
+  order the input declares them in.
+* A default is the argument where none is written: `class Store<T =
+  Settings>` reads `Settings` as it reads `T`, written or not. A bound
+  is a value's, so `T extends Base` keeps `Base` whole.
+* A signature's own type parameter is a value, and so is what it
+  extends: `pick<U extends M>(): U` returns an `M`.
+* A declaration is every block of it: an interface's blocks, a class and
+  the interface that merges into it, an interface and the `declare var`
+  that constructs it. A construct signature whose result is its
+  interface at its own type parameters, in order (`new <T>(init: T):
+  Slot<T>`), writes the interface's parameters: `init: T` makes `T` a
+  value of `Slot`.
+
+**What a name is** is the parse's to say, and the walk has no reading of
+its own. Each reference is kept with the scope the parse populates its
+statement in, and is resolved through the parse's registry once every
+file is merged: a namespace, a `declare global` block, a `declare
+module` and its augmentations, an import and a renamed import, a second
+file's declaration are whatever the lowering resolves the same name to.
+A name the registry doesn't resolve there is a value of every
+declaration of that name in the input, and of each name it is imported
+or exported as. Only a type parameter is bound by the walk, by where it
+is written, which the syntax alone decides.
+
+**States.** An interface is one of three:
+
+| the source | it is | binds |
 |---|---|---|
-| as a value | an `interface` | everything, as before |
-| as a map alone | a `type interface` | its property getters, for `keyof` and an index to read: no object constructor, no setter, no method, no `instance` test |
-| by nothing | an `interface` | everything, as before |
+| writes a reference to it that is a value's | an `interface` | everything, as before |
+| writes no such reference, and keys or indexes it from what is reached | a `type interface` | its property getters, for `keyof` and an index to read: no object constructor, no setter, no method, no `instance` test |
+| does neither | an `interface` | everything, as before |
 
-What nothing reaches is kept whole, with what it names: once the roots
-are followed, each declaration no root reaches is followed as a value,
-so an interface that only an unreached interface takes stays the
-dictionary it is. A map that only an unreached declaration keys is
-unreached itself, and kept whole too: `interface Document {
-createElement<K extends keyof HTMLElementTagNameMap>(tagName: K):
-HTMLElementTagNameMap[K] }` with no `declare var Document` keeps
-`HTMLElementTagNameMap` an `interface`. So does lib.dom's own `type
-ElementTagNameMap = HTMLElementTagNameMap & Pick<SVGElementTagNameMap,
-…>`, an interface that extends the map and that nothing names: whole,
-it has its parent's properties to set. Only an interface changes: a
-class, an enum and an alias are as they were however they are reached.
+**Reached** is what exists at runtime and what its declarations write:
+
+* a function, a variable and a constant, of the top level, of a
+  namespace or of a `declare module`; a class; an interface or an enum
+  that has a JS value of its own, a static or a constructor that calls
+  one (an interface merged with a `declare var`, see [`var X: {
+  new(...): T }` patterns](#var-x--new-t--patterns)). These are always
+  whole;
+* what [`--provides`](#--provides-results) states the module gives to
+  JS: a provides file is read as an input's is;
+* a declaration the user names one ([Naming a root](#naming-a-root)),
+  whole too;
+* every declaration one of these writes a reference to, of any kind, and
+  what that one writes in turn.
+
+A `keyof` or an index counts where it is written in what is reached: in
+a function or a variable, or in a class, an interface or an alias that
+is. A type argument counts where the parameter it is given at is keyed
+so, and a parent where its heir is. So a map that only an unreached
+interface keys is whole: `interface Document { createElement<K extends
+keyof HTMLElementTagNameMap>(tagName: K): HTMLElementTagNameMap[K] }`
+with no `declare var Document`, and nothing else that names `Document`,
+keeps `HTMLElementTagNameMap` an `interface`. An interface nothing
+writes at all is whole, and so is one that is only passed as an argument
+nothing keys (`interface Box<T> {}`, `Box<Settings>`). An interface kept
+whole so is a value where it is written as a parent: what extends it has
+its properties to set.
+
+Only an interface of the input changes. A class, an enum and an alias
+are as they were, and so is an interface the producer makes up: of an
+inline object type, of a utility type (`Partial<Settings>`), of a bound
+(`Record<string, unknown>`).
+
+* A lib's ([`--with`](IR.md#lib-irs)) declarations are read as its IR
+  states them: an argument of a lib's generic is a value's, and a lib's
+  `type interface` is a map wherever the input writes it. An interface
+  of the input that extends a lib's `type interface`, with no reference
+  that is a value's, is one too, and so is what extends it in turn: the
+  lib binds nothing of its map for a value of the heir to have. One a
+  value is typed is an error, which names the root the lib would keep
+  its map whole by (`ts-gen --root Name`, where the lib is lowered).
+* The IR's validator holds what is written out to the same from the
+  other side: a `type interface` is named nowhere a value is typed
+  ([IR.md](IR.md#type-interfaces)). It reads the IR alone, where the
+  producer reads the source, so what it accepts is no less.
 
 A `type interface` keeps its `@feature` and `@deprecated`, its type
 parameters and its parents. It is its interface wherever a name is
@@ -4000,121 +4039,9 @@ of what it no longer states, a constructor that requires nothing or a
 property whose union is read as one arm: the read is warned of where an
 index reads it.
 
-### What the IR doesn't state
-
-The IR states less than the declarations do in places. A conditional
-type reads as `Any`, a `this` parameter and a type predicate are
-dropped, a bound that is no class, interface or enum leaves its
-parameter unbounded, a type argument that a lib's declaration doesn't
-take is gone, and what a class `implements` is [no
-parent](#a-classs-parents). A value of what such a type names crosses
-all the same.
-
-So wherever a type is read as less than it is written, the declarations
-it names are noted, as they resolve in the scope the type is written in:
-through an alias and a namespace, and past a type parameter of the name.
-Each is a value **edge** from the
-declaration the type is a type of, a class, an interface, an enum or an
-alias, followed as that declaration is reached. A type of a function, a
-variable or a constant is followed from the start: they exist at
-runtime.
-
-The type that is read holds nothing of what it was written with. What
-the parse reads as less it notes beside the type, by the scope it is
-written in, and the lowering what it reads as less itself: a note says
-which interfaces are values, and the rest of the IR is the same with it
-and without.
-
-```ts
-interface Settings { depth: number }
-declare function get<K extends keyof Settings>(key: K): Settings[K];
-declare function isSettings(x: unknown): x is Settings;
-```
-
-`isSettings` lowers to `isSettings(x: Any): bool throws;`, which names
-nothing, and `Settings` is an `interface` all the same: the predicate
-named it.
-
-| read as less | what is noted |
-|---|---|
-| a type with no IR type (`Any`): a conditional, a mapped type with `as`, an `infer`, a `typeof` or an `import()` with arguments, a constructor type, an intersection read as one part | every type written in it, the `as` clause of a mapped type, the bound of an `infer` and the bounds and defaults of a constructor type's type parameters among them |
-| a `this` parameter, of a function, a method, a function type or a call signature, and a type predicate | its type |
-| the type parameters of a function type and of a method of an inline object type, which a `fn` has none of, and those of a construct signature that are its class's | their bounds and defaults |
-| `keyof`, an index or a mapped type the producer can't evaluate | what it is written over |
-| a type parameter's bound that is left out, and the argument for a parameter the IR drops | the bound, the argument; of a bound the IR states, what is read as less inside it |
-| an argument of an alias whose type names that parameter nowhere (a brand), of a recursive alias, of a name that is no type | the argument |
-| an argument a lib's declaration doesn't take, and those of a lib type that reads as `Any` | the argument |
-| a parent that lowers to no parent (`extends Array<M>`), a second class, a parent of a function type, what a class `implements`, a utility type that can't be evaluated (`extends Omit<M[], "length">`) or whose methods are dropped (`extends Partial<M>`, of an `M` with one) | the parent |
-| a parent, or an arm of a union, that a later pass over the IR leaves out (an interface a class has no member of, a union that makes no enum), and an arm that reads as `Any` in the enum a union makes (`next: T \| ((prev: T) => T)`) | what the declaration named before the pass and doesn't after: a declaration, or a type parameter of its own |
-| a member with a computed key, a call signature, a construct signature of an interface no `var` constructs with, in any block of a merged declaration and on the static side of a class, and an inline object type with more than properties | its parameters' types and its own, its `this` and the bounds and defaults of its type parameters |
-| an index signature keyed by neither string nor number, construct signatures that return no class or interface | its types |
-
-* What is noted is named as it is written: a value, but for the operand
-  of a `keyof`, which is a map, and the object of an index, whose
-  properties are values. `...args: EventMap[K] extends undefined ? [] :
-  [EventMap[K]]` reads the properties of `EventMap` and makes no value
-  of it. Such a map is reached as one by what the IR states alone: the
-  note makes its properties values and leaves the map as it was.
-* A type parameter of the declaration written there is named so for
-  each argument it is given: `interface Store<T> { all(): T extends
-  object ? T : never }` makes the `M` of a `Store<M>` a value, though no
-  member of `Store` in the IR names `T` as one. A signature's own type
-  parameter of the name is not the declaration's.
-* A class or an interface of the input at its arguments is named as the
-  IR's own type would be, each argument as the generic names its
-  parameter: `listener: (this: Emitter<M>, ev: M[K]) => void` in
-  `Emitter<M>`, and `class Sock implements Emitter<SockMap>`, leave
-  `SockMap` the map that `extends Emitter<SockMap>` does. A type
-  parameter of the declaration that nothing the IR states names is a
-  value first, as the IR alone has it, and what the note names it as is
-  added: `class Sock<X> { m(this: Emitter<X>): void }` has `X` a value,
-  though `Emitter` keys it.
-* What a declaration reads as less is read as less wherever its type is
-  read from it: the members a utility type or an index copies (`Pick<I,
-  "make">`, `Partial<I>`, `I["make"]`, `extends Partial<I>`), and the
-  type of a generic alias at its arguments (`type O<T> = { test: (x:
-  unknown) => x is T } | null`, read at `O<M>`). The note is the
-  reader's too, with each type parameter as what the reader gives it,
-  so a copy of `make: new () => M` out of an `I` that is keyed alone
-  leaves `M` a value of whatever holds the copy.
-* An edge is followed as its declaration is reached: a member's where it
-  is a value, a property's and what a pass left out where an index reads
-  the declaration too, a parent's however it is reached. What an
-  interface nothing reaches erases roots nothing: the interface is [kept
-  whole](#reach), and what it names with it.
-
-  ```ts
-  interface HTMLElement { id: string; ownerDocument: Document }
-  interface HTMLElementTagNameMap { a: HTMLElement; div: HTMLElement }
-  interface Document {
-    createElement<K extends keyof HTMLElementTagNameMap>(tagName: K): HTMLElementTagNameMap[K];
-  }
-  ```
-
-  Nothing here exists at runtime, so all three are `interface`s.
-* An alias the IR doesn't declare is read in its place at each use,
-  which notes what the alias's type is read without as its own. One no
-  use reads, like any declaration the IR has none of, is as one nothing
-  reaches: what it erased is kept whole.
-* Nothing is noted of a type the IR states: a mapped type over a map the
-  producer evaluates (`type Handlers = { [K in keyof EventMap]?: (e:
-  EventMap[K]) => void }` is an interface of `EventMap`'s properties),
-  `Partial<M>` as a parent or a bound, an alias read through to what it
-  stands for.
-* A name is noted as the lowering resolves it, so one it resolves to
-  nothing is noted as nothing: a namesake in another namespace, a type
-  parameter and a declaration of another file are told apart, and a name
-  a stated type would read as a stub (an `import N = M` alias) names no
-  `M` when it is erased either.
-
-An edge only adds values, and what it adds is what the source says:
-with one, a declaration reached as a map alone that names another in a
-type the IR doesn't state reaches it as a value.
-
 ### Naming a root
 
-A declaration named as a root is reached as a value, whatever else
-reaches it:
+A declaration named as a root is whole, whatever reads it:
 
 * `ts-gen --root Name`, an IR path (`Name`, `ns.Name`,
   `"module".Name`) or the JS name of a global. A name that is no class,
@@ -4128,17 +4055,11 @@ ts-gen --input socket.d.ts --root SocketEventMap
 
 keeps `SocketEventMap` the dictionary it was.
 
-The walk reads the declarations alone, so a value that crosses where
-they name no type is one it can't see: through `any`, `unknown` or
+The source is read for what it names, so a value that crosses where it
+names no type is one the producer can't see: through `any`, `unknown` or
 `object`, through a `typeof` query, which names a value and no type, or
-out of JS the declarations don't describe. What the producer reads less
-precisely than it is written [is noted](#what-the-ir-doesnt-state),
-but for what the parse reads with no scope at hand to note it by: a
-call signature of an interface that merges into a class, and an
-`Extract` by a type wider than its members, name what they name no
-longer. An
-interface that is indexed somewhere and whose values cross only so is
-reduced wrongly:
+out of JS the declarations don't describe. An interface that is indexed
+somewhere and whose values cross only so is reduced wrongly:
 
 ```ts
 interface Settings { depth: number; label: string }
@@ -4148,8 +4069,7 @@ declare function all(): any; // a `Settings`
 
 `Settings` is a `type interface` here, and a `Settings` read out of
 `all()` has no getter to read `depth` with. `--root Settings` is the way
-out. An interface nothing indexes or keys isn't affected: unreached, it
-is kept whole.
+out. An interface nothing indexes or keys isn't affected: it is whole.
 
 ## Synthesized names
 

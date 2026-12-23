@@ -683,25 +683,6 @@ impl TypeRef {
         args.first()
     }
 
-    /// Whether a name is written anywhere in it.
-    pub fn names(&self) -> bool {
-        let any = |ts: &[TypeRef]| ts.iter().any(TypeRef::names);
-        match self {
-            TypeRef::Reference { .. } => true,
-            TypeRef::Array(t) | TypeRef::KeyOf(t) => t.names(),
-            TypeRef::Union(u) => any(u.members()),
-            TypeRef::Intersection(ts) | TypeRef::Tuple(ts) => any(ts),
-            TypeRef::Function(sig) => {
-                sig.params.iter().any(|p| p.type_ref.names()) || sig.return_type.names()
-            }
-            TypeRef::IndexedAccess(o, i) => o.names() || i.names(),
-            TypeRef::Mapped(m) => m.keys.names() || m.value.as_ref().is_some_and(TypeRef::names),
-            TypeRef::Template { types, .. } => any(types),
-            TypeRef::ObjectLiteral(props) => props.iter().any(|p| p.type_ref.names()),
-            _ => false,
-        }
-    }
-
     /// `self` with each bare single-segment reference to a name in `map`
     /// (type parameter names) replaced by its substitute, recursively.
     pub fn substitute<K>(&self, map: &HashMap<K, TypeRef>) -> TypeRef

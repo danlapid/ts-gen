@@ -175,6 +175,7 @@ fn from_shorthand(
         bail!("--provides {spec:?}: {name:?} is not an interface");
     };
     let iface = iface.clone();
+    gctx.reads.value(scope, name);
     let mut out = Vec::new();
     Members {
         gctx,
@@ -662,6 +663,7 @@ fn from_file(
     crate::parse::types::note_type_queries(program, &mut gctx.scopes);
     let docs = DocComments::new(&program.comments, &source);
     let scope = gctx.create_child_scope(types_scope(module));
+    crate::parse::maps::read_within(program, &source, scope, &gctx.scopes, &mut gctx.reads);
 
     // An import names a declaration of a module the inputs describe, such
     // as the base class an exported class extends.

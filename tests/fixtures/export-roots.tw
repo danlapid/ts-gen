@@ -130,9 +130,11 @@ module "cloudflare:sockets" {
   export { connect };
 }
 
-type interface Record<V> {
+interface Record<V> {
   @js(index)
   at(key: str): V?;
+  @js(index)
+  setAt(key: str, value: V);
 }
 
 /// A value of `SocketOptions.secureTransport`.

@@ -106,16 +106,7 @@ pub(crate) fn evaluate_types(gctx: &mut GlobalContext, module: &mut Module) {
         .collect();
 
     let diag = std::mem::take(&mut gctx.diagnostics);
-    // Each scope's notes, its own and those of the scopes within it.
-    let mut noted: HashMap<ScopeId, Vec<usize>> = HashMap::new();
-    for (i, (scope, _)) in gctx.scopes.unstated().iter().enumerate() {
-        let mut at = Some(*scope);
-        while let Some(within) = at {
-            noted.entry(within).or_default().push(i);
-            at = gctx.scopes.get(within).parent;
-        }
-    }
-    let (rewritten, synths, diag, projections, keyed, unstated, held) = {
+    let (rewritten, synths, diag, projections, keyed) = {
         let mut eval = Eval {
             gctx,
             params_of,
@@ -135,10 +126,6 @@ pub(crate) fn evaluate_types(gctx: &mut GlobalContext, module: &mut Module) {
             owner: None,
             said: None,
             keyed: Vec::new(),
-            unstated: Vec::new(),
-            noted,
-            held: Vec::new(),
-            holds: HashSet::new(),
         };
         let mut rewritten = Vec::new();
         for id in ids {
@@ -169,16 +156,8 @@ pub(crate) fn evaluate_types(gctx: &mut GlobalContext, module: &mut Module) {
             eval.diag,
             eval.projections,
             eval.keyed,
-            eval.unstated,
-            eval.held,
         )
     };
-    for (scope, ty) in unstated {
-        gctx.scopes.note_unstated(scope, [ty]);
-    }
-    for (scope, held, ty) in held {
-        gctx.scopes.note_held(scope, held, [ty]);
-    }
     for ((scope, position), ty) in keyed {
         gctx.scopes.note_keyed(scope, position, ty);
     }
@@ -423,17 +402,6 @@ struct Eval<'g> {
     /// The types as written that index by a key parameter
     /// ([`crate::parse::scope::ScopeArena::keyed`]).
     keyed: Vec<((ScopeId, usize), TypeRef)>,
-    /// The types read as less than they say, or as nothing, each by the
-    /// scope it is written in (`ScopeArena::unstated`).
-    unstated: Vec<(ScopeId, TypeRef)>,
-    /// The notes of the parse by each scope they are written within.
-    noted: HashMap<ScopeId, Vec<usize>>,
-    /// The types read as less than they say that another scope than
-    /// their own reads, each with that scope after its own
-    /// (`ScopeArena::held`).
-    held: Vec<(ScopeId, ScopeId, TypeRef)>,
-    /// Each of them as it is spelled, which is held once.
-    holds: HashSet<(ScopeId, ScopeId, String)>,
 }
 
 const MAX_DEPTH: u32 = 64;
@@ -658,59 +626,6 @@ impl<'g> Eval<'g> {
         }
     }
 
-    /// [`fallback`], with what erases noted as written in `scope`.
-    fn fallback(&mut self, ty: &TypeRef, scope: ScopeId) -> TypeRef {
-        let mut erased = Vec::new();
-        let approx = fallback(ty, &mut erased);
-        self.unstated.extend(erased.into_iter().map(|t| (scope, t)));
-        approx
-    }
-
-    /// Holds in `dest` what is noted of the types written within `block`,
-    /// which an evaluation into `dest` reads under `env`: what a member
-    /// or an alias's type reads less of, its copy does. The evaluation is
-    /// the same whatever is noted.
-    fn read_into(&mut self, block: ScopeId, env: &Env, dest: ScopeId) {
-        let gctx = self.gctx;
-        let Some(noted) = self.noted.get(&block) else {
-            return;
-        };
-        if gctx.scopes.chain(dest).contains(&block) {
-            return;
-        }
-        for at in noted.clone() {
-            let (scope, ty) = &gctx.scopes.unstated()[at];
-            self.hold(ty, *scope, env, dest, 0);
-        }
-    }
-
-    /// Holds `ty`, written in `scope`, in `dest`, and what each type
-    /// parameter it names is there: what `env` binds it to, or its bound,
-    /// as [`Eval::eval_reference`] reads one that is none of `dest`.
-    fn hold(&mut self, ty: &TypeRef, scope: ScopeId, env: &Env, dest: ScopeId, depth: u32) {
-        if depth > MAX_DEPTH || !self.holds.insert((scope, dest, format!("{ty:?}"))) {
-            return;
-        }
-        self.held.push((scope, dest, ty.clone()));
-        let mut names = Vec::new();
-        idents(ty, &mut names);
-        for name in names {
-            if let Some(bound) = env.get(&name) {
-                let (ty, scope, env) = (bound.ty.clone(), bound.scope, bound.env.clone());
-                self.hold(&ty, scope, &env, dest, depth + 1);
-                continue;
-            }
-            let Some(owner) = self.param_owner(scope, &name) else {
-                continue;
-            };
-            if self.param_owner(dest, &name) != Some(owner) {
-                if let Some(bound) = self.param_bound(owner, &name) {
-                    self.hold(&bound, owner, &Env::default(), dest, depth + 1);
-                }
-            }
-        }
-    }
-
     /// Rewrite one type at a use site. The destination scope is the use
     /// site's own, and a result named by a reference is materialised under
     /// that reference's spelling.
@@ -725,7 +640,7 @@ impl<'g> Eval<'g> {
                 *ty = result;
             }
             None => {
-                let approx = self.fallback(ty, scope);
+                let approx = fallback(ty);
                 if let Some(why) = not_evaluated(ty, &approx) {
                     self.diag.warn(why);
                 }
@@ -780,7 +695,7 @@ impl<'g> Eval<'g> {
         let mut env = Env::default();
         for p in &alias.type_params {
             let Some(bound) = &p.constraint else {
-                alias.target = self.fallback(&alias.target, scope);
+                alias.target = fallback(&alias.target);
                 return None;
             };
             env = env.bind(p.name.clone(), bound.clone(), scope, Env::default());
@@ -817,7 +732,7 @@ impl<'g> Eval<'g> {
         let Some(result) = self.eval(&alias.target, scope, &env, scope, &alias.name, place) else {
             // A generic alias evaluates at each instantiation; its own
             // declaration erasing is expected and codegen reports it.
-            let approx = self.fallback(&alias.target, scope);
+            let approx = fallback(&alias.target);
             if alias.type_params.is_empty() {
                 if let Some(why) = not_evaluated(&alias.target, &approx) {
                     self.diag.warn(why);
@@ -861,17 +776,8 @@ impl<'g> Eval<'g> {
                 body_scope,
                 place,
             ) {
-                Some(props) => {
-                    // Its methods are dropped below.
-                    if props.iter().any(|p| p.method) {
-                        self.unstated
-                            .push((heritage.scope, heritage.type_ref.clone()));
-                    }
-                    flattened.extend(props)
-                }
+                Some(props) => flattened.extend(props),
                 None => {
-                    self.unstated
-                        .push((heritage.scope, heritage.type_ref.clone()));
                     self.diag.warn(format!(
                         "`{}` in the extends of `{}` could not be evaluated, ignored",
                         heritage.type_ref.format_ts(),
@@ -1469,7 +1375,6 @@ impl<'g> Eval<'g> {
             bound_env = bound_env.bind(p.name.clone(), arg, dest, Env::default());
         }
         let hint = instance_spelling(&to_pascal_case(&alias.name), &spelled, Some(self.taken()));
-        self.read_into(alias.body_scope, &bound_env, dest);
         self.eval(
             &alias.target,
             alias.body_scope,
@@ -1895,7 +1800,6 @@ impl<'g> Eval<'g> {
                 (None, None) => {}
             }
         }
-        self.read_into(body_scope, &bound_env, dest);
         let (members, extends): (&[Member], Vec<crate::ir::Heritage>) = match &*kind {
             TypeKind::Interface(i) => (&i.members, i.extends.clone()),
             TypeKind::Class(c) => (&c.members, c.extends.clone()),
@@ -2149,7 +2053,6 @@ impl<'g> Eval<'g> {
             };
             let inner = target
                 .and_then(|(t, at, env)| {
-                    self.read_into(at, &env, scope);
                     let t = self.eval(&t, at, &env, scope, "", place)?;
                     Some(self.kept(&t, scope, place, depth).unwrap_or(t))
                 })
@@ -2311,7 +2214,14 @@ impl<'g> Eval<'g> {
     /// The body scope declaring the type parameter `name` visible from
     /// `scope`, if a declared type doesn't shadow it first.
     fn param_owner(&self, scope: ScopeId, name: &str) -> Option<ScopeId> {
-        self.gctx.scopes.param_owner(scope, name)
+        for s in self.gctx.scopes.chain(scope) {
+            match self.gctx.scopes.get(s).get_binding(name) {
+                Some(Binding::TypeParam) => return Some(s),
+                Some(Binding::Declared(_) | Binding::Erased(_)) => return None,
+                None => {}
+            }
+        }
+        None
     }
 
     fn param_bound(&self, owner: ScopeId, name: &str) -> Option<TypeRef> {
@@ -2694,47 +2604,30 @@ fn without_readonly(ty: &TypeRef) -> TypeRef {
 }
 
 /// The lowering a type had before evaluation existed, for one that can't
-/// be evaluated: a utility is its first argument, the rest erase. What
-/// erases is put in `erased`, each type as it was written.
-fn fallback(ty: &TypeRef, erased: &mut Vec<TypeRef>) -> TypeRef {
-    fn each(ts: &[TypeRef], erased: &mut Vec<TypeRef>) -> Vec<TypeRef> {
-        ts.iter().map(|t| fallback(t, erased)).collect()
-    }
+/// be evaluated: a utility is its first argument, the rest erase.
+fn fallback(ty: &TypeRef) -> TypeRef {
     match ty {
         TypeRef::Reference {
             segments,
             generic_args,
         } => {
             if segments.len() == 1 && Utility::parse(&segments[0]).is_some() {
-                erased.extend(generic_args.iter().skip(1).cloned());
-                let first = generic_args.first();
-                return first.map_or(TypeRef::Object, |t| fallback(t, erased));
+                return generic_args.first().map_or(TypeRef::Object, fallback);
             }
             TypeRef::Reference {
                 segments: segments.clone(),
-                generic_args: each(generic_args, erased),
+                generic_args: generic_args.iter().map(fallback).collect(),
             }
         }
-        TypeRef::Array(e) => TypeRef::Array(Box::new(fallback(e, erased))),
-        TypeRef::Union(u) => TypeRef::union(each(u.members(), erased)),
-        TypeRef::Intersection(v) => simplify_intersection(each(v, erased)),
-        TypeRef::Tuple(v) => TypeRef::Tuple(each(v, erased)),
-        TypeRef::KeyOf(_) | TypeRef::IndexedAccess(..) | TypeRef::Mapped(_) => {
-            erased.push(ty.clone());
-            TypeRef::Unresolved(
-                match ty {
-                    TypeRef::KeyOf(_) => "keyof",
-                    TypeRef::IndexedAccess(..) => "indexed access type",
-                    _ => "mapped type",
-                }
-                .into(),
-            )
-        }
+        TypeRef::Array(e) => TypeRef::Array(Box::new(fallback(e))),
+        TypeRef::Union(u) => TypeRef::union(u.members().iter().map(fallback)),
+        TypeRef::Intersection(v) => simplify_intersection(v.iter().map(fallback).collect()),
+        TypeRef::Tuple(v) => TypeRef::Tuple(v.iter().map(fallback).collect()),
+        TypeRef::KeyOf(_) => TypeRef::Unresolved("keyof".into()),
+        TypeRef::IndexedAccess(..) => TypeRef::Unresolved("indexed access type".into()),
+        TypeRef::Mapped(_) => TypeRef::Unresolved("mapped type".into()),
         TypeRef::Template { .. } => TypeRef::String,
-        TypeRef::ObjectLiteral(_) => {
-            erased.push(ty.clone());
-            TypeRef::Object
-        }
+        TypeRef::ObjectLiteral(_) => TypeRef::Object,
         other => other.clone(),
     }
 }

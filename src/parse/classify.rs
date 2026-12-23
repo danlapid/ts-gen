@@ -52,10 +52,8 @@ pub(crate) fn function_interfaces(gctx: &mut GlobalContext, roots: &[TypeId]) {
             decl.doc = decl.doc.take().or(call.doc);
             continue;
         }
-        let (name, scope) = (iface.name.clone(), iface.body_scope);
-        for call in call {
-            gctx.scopes
-                .note_unstated(scope, [TypeRef::Function(call.sig)]);
+        let name = iface.name.clone();
+        for _ in call {
             crate::parse::members::skip_call_signature(&name, &mut gctx.diagnostics);
         }
     }
@@ -73,14 +71,6 @@ pub(crate) fn function_interfaces(gctx: &mut GlobalContext, roots: &[TypeId]) {
             continue;
         }
         let name = name.to_string();
-        let called = parents
-            .iter()
-            .zip(&inherited)
-            .filter(|(_, called)| **called);
-        let called: Vec<Heritage> = called.map(|(h, _)| (*h).clone()).collect();
-        for h in called {
-            gctx.scopes.note_unstated(h.scope, [h.type_ref]);
-        }
         let mut inherited = inherited.into_iter();
         match &mut gctx.get_type_mut(id).kind {
             TypeKind::Interface(i) => i.extends.retain(|_| !inherited.next().unwrap()),
