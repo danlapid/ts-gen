@@ -3906,14 +3906,25 @@ Every other reference is a value's, whatever the lowering makes of the
 type it is written in: a parameter, a result, a property, a parent or an
 `implements` of a class, the element of an array, a bound, a `this`
 parameter, a type predicate, an arm of a conditional type, a call
-signature, a member with a computed key. So the IR that is written out
+signature, a member with a computed key, a type argument of the call a
+class extends (`class C extends mixin<M>()`). So the IR that is written out
 decides nothing of it, and a type the IR states less of than was written
 (a conditional type as `Any`, a predicate as `bool`) names what it names
 all the same.
 
-* The `keyof` of a mapped type's keys (`{ [K in keyof M]: … }`) is no
-  such operand: the object is one of `M`'s keys, a value of it where the
-  producer reads the mapped type as its source.
+* A `keyof` in a mapped type's keys is no such operand, wherever in
+  them it is written: `{ [K in keyof M]: … }`, `[K in Extract<keyof M,
+  string>]`, `[K in Exclude<keyof M, "close">]`, `[K in keyof M &
+  string]`. The object is one of `M`'s keys, a value of it where the
+  producer reads the mapped type as its source, through each of those.
+* `this` is a reference to the interface or the class it is written in:
+  `interface M { self: this }` is a value where its `self` is read.
+* An `infer` name is bound in the true branch of its conditional type
+  alone: the `M` of `T extends Promise<infer M> ? never : M` is the
+  declaration `M`.
+* A function type binds no type parameter of its own, as the parse reads
+  it: the `M` of `cb: <M>(x: M) => void` is the declaration `M`, and the
+  `T` of `map: <T>(x: T) => T` in a `class Store<T>` is the class's.
 * A reference written in a type alias is the alias's own, wherever the
   alias is then written: `type Events = SocketEventMap` beside a `keyof
   Events` leaves `SocketEventMap` whole. An argument of a generic alias
@@ -3954,10 +3965,22 @@ argument it is given.
   extends: `pick<U extends M>(): U` returns an `M`.
 * A declaration is every block of it: an interface's blocks, a class and
   the interface that merges into it, an interface and the `declare var`
-  that constructs it. A construct signature whose result is its
-  interface at its own type parameters, in order (`new <T>(init: T):
-  Slot<T>`), writes the interface's parameters: `init: T` makes `T` a
-  value of `Slot`.
+  that constructs it. A construct signature's own type parameter that
+  is an argument of its result (`new <T>(init: T): Slot<T>`) is that
+  parameter of the result: `init: T` makes `T` a value of `Slot`. So it
+  is however the signature and its result are written: in a `declare
+  var`'s object type or an interface, as a constructor type (`new
+  <T>(init: T) => Slot<T>`), with a qualified result (`lib.Slot<T>`), and
+  through an alias (`type Made<T> = Slot<T>`), where every parameter of
+  what the alias names is a value.
+* A declaration TypeScript's own lib has too is more than the input
+  writes of it, so none of its parameters is a map alone: `interface
+  Promise<T> { cancel(): void }` beside `load(): Promise<M>` has `M` a
+  value. That is a global a lib IR declares (`--with`, the standard
+  library's `Map`, `Set`, `Iterable`), and an interface with no JS value
+  of its own that the producer reads undeclared: a built-in (`Promise`,
+  `WeakMap`, `ReadableStream`), `PromiseLike`, `Record`, a utility type.
+  One the input gives a constructor of its own is all there is of it.
 
 **What a name is** is the parse's to say, and the walk has no reading of
 its own. Each reference is kept with the scope the parse populates its
@@ -4100,9 +4123,10 @@ ts-gen --input socket.d.ts --no-type-interfaces
   the lib's statement ([`--with`](IR.md#lib-irs)) and stays one wherever
   the input writes it: the lib takes the flag where it is lowered.
 * An interface of the input that extends a lib's `type interface` is one
-  still, and so is what extends it in turn. That follows from the lib's
-  statement and not from what the input is read as: the lib binds
-  nothing of its map for the heir to be whole over.
+  still, and so is what extends it in turn, whether or not the input
+  keys it too. That follows from the lib's statement and not from what
+  the input is read as: the lib binds nothing of its map for the heir to
+  be whole over.
 * A fixture takes it in its `//! @ts-gen` header, as any flag of
   `ts-gen`.
 

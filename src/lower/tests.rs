@@ -10663,6 +10663,18 @@ fn a_libs_type_interface_stays_with_no_type_interfaces() {
         text.contains("\ntype interface OwnMap extends LibMap {\n  get close(): Event;\n}"),
         "{text}"
     );
+    // One the input keys too is no less an heir.
+    let (text, errors) = lower(
+        "interface OwnMap extends LibMap { close: Event; }
+         interface More extends OwnMap { error: Event; }
+         declare class Sock { on<K extends keyof OwnMap>(k: K): OwnMap[K]; more(k: keyof More): void; }",
+    );
+    assert_eq!(errors, [""; 0], "{text}");
+    assert!(
+        text.contains("\ntype interface OwnMap extends LibMap {")
+            && text.contains("\ntype interface More extends OwnMap {"),
+        "{text}"
+    );
     let (text, errors) = lower(
         "interface OwnMap extends LibMap { close: Event; }
          declare function all(): OwnMap;",
@@ -10671,6 +10683,35 @@ fn a_libs_type_interface_stays_with_no_type_interfaces() {
         matches!(&errors[..], [e, ..] if e.starts_with("the lib `maps` declares `LibMap` a `type interface`")),
         "{errors:?}\n{text}"
     );
+}
+
+#[test]
+fn a_declaration_the_lib_has_too_reads_no_parameter_as_a_map() {
+    let map = "interface M { a: string; b: number }
+         declare function key<K extends keyof M>(k: K): M[K];";
+    let own = "interface Own<T> { extra(): void }\ndeclare function all(): Own<M>;";
+    let (text, _) = std_ir(&format!("{map}\n{own}"));
+    assert!(text.contains("\ntype interface M {"), "{text}");
+    for reopened in [
+        "interface Promise<T> { cancel(): void }\ndeclare function all(): Promise<M>;",
+        "interface PromiseLike<T> { cancel(): void }\ndeclare function all(): PromiseLike<M>;",
+        "interface Set<T> { shuffle(): void }\ndeclare function all(): Set<M>;",
+        "interface Map<K, V> { shuffle(): void }\ndeclare function all(): Map<string, M>;",
+        "interface WeakMap<K, V> { extra(): void }\ndeclare function all(): WeakMap<object, M>;",
+        "interface Iterable<T> { extra(): void }\ndeclare function all(): Iterable<M>;",
+        "interface ArrayLike<T> { extra(): void }\ndeclare function all(): ArrayLike<M>;",
+        "interface ReadableStream<R> { extra(): void }\ndeclare function all(): ReadableStream<M>;",
+        "interface Record<K, V> { extra(): void }\ndeclare function all(): Record<string, M>;",
+    ] {
+        let (text, _) = std_ir(&format!("{map}\n{reopened}"));
+        assert!(text.contains("\ninterface M {"), "{reopened}\n{text}");
+    }
+    // One the input gives a JS value of its own is all there is of it.
+    let whole = "interface ReadableStream<R> { at<K extends keyof R>(k: K): R[K] }
+         declare var ReadableStream: { new <R>(): ReadableStream<R> };
+         declare function all(): ReadableStream<M>;";
+    let (text, _) = std_ir(&format!("{map}\n{whole}"));
+    assert!(text.contains("\ntype interface M {"), "{text}");
 }
 
 #[test]

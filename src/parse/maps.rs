@@ -68,7 +68,7 @@ struct Ref {
 
 /// Every reference the files parsed so far write.
 #[derive(Clone, Debug, Default)]
-pub struct Reads {
+pub(crate) struct Reads {
     refs: Vec<Ref>,
     /// The names a `@throws` tag and a `@retype` member write, which an
     /// `--annotate` side file has the input's members name.
@@ -172,6 +172,7 @@ fn read_from(
         bound: Vec::new(),
         marks: Vec::new(),
         how: None,
+        mapped_keys: false,
     };
     walk.visit_program(program);
     walk.throws(0..walk.thrown.len());
@@ -202,6 +203,8 @@ struct Walk<'s> {
     marks: Vec<usize>,
     /// How the reference the walk is about to visit is read.
     how: Option<How>,
+    /// The walk is in the keys a mapped type is over.
+    mapped_keys: bool,
 }
 
 fn signature(kind: AstKind<'_>) -> bool {
@@ -211,8 +214,6 @@ fn signature(kind: AstKind<'_>) -> bool {
             | AstKind::ArrowFunctionExpression(_)
             | AstKind::TSMethodSignature(_)
             | AstKind::TSCallSignatureDeclaration(_)
-            | AstKind::TSFunctionType(_)
-            | AstKind::TSConstructorType(_)
     )
 }
 
@@ -344,30 +345,47 @@ impl<'a> Walk<'_> {
         self.reads.blocks.push((decl.clone(), params));
     }
 
-    /// The class a construct signature builds at its own parameters:
-    /// `new <T>(…): Slot<T>`, whose parameters the lowering reads as the
-    /// class's, in order. The walk binds them so wherever the result is
-    /// written so, which is no less than where the lowering does.
-    fn constructs(&self, it: &TSConstructSignatureDeclaration<'a>) -> Option<Written> {
-        let own = &it.type_parameters.as_ref()?.params;
-        let result = it.return_type.as_ref()?;
-        let TSType::TSTypeReference(result) = result.type_annotation.without_parenthesized() else {
-            return None;
+    /// Binds the parameters of a construct signature's own. One that is
+    /// an argument of the result, `new <T>(x: T): Slot<T>`, is that
+    /// parameter of what is built, so that a value it takes is one of
+    /// the result's: the lowering reads such a signature as the class's
+    /// constructor where it identifies the two, and the walk wherever
+    /// the result is written so, which is no less.
+    fn bind_constructed(
+        &mut self,
+        ps: Option<&TSTypeParameterDeclaration<'a>>,
+        result: Option<&TSType<'a>>,
+    ) {
+        let Some(ps) = ps else {
+            return;
         };
-        let TSTypeName::IdentifierReference(class) = &result.type_name else {
-            return None;
-        };
-        let args = &result.type_arguments.as_ref()?.params;
-        let names = |(arg, p): (&TSType<'a>, &TSTypeParameter<'a>)| match arg
-            .without_parenthesized()
-        {
+        let built = result.and_then(|result| match result.without_parenthesized() {
+            TSType::TSTypeReference(r) => {
+                Some((type_name_path(&r.type_name)?, r.type_arguments.as_ref()?))
+            }
+            _ => None,
+        });
+        let names = |arg: &TSType<'a>, p: &TSTypeParameter<'a>| match arg.without_parenthesized() {
             TSType::TSTypeReference(r) if r.type_arguments.is_none() => {
                 matches!(&r.type_name, TSTypeName::IdentifierReference(id) if id.name == p.name.name)
             }
             _ => false,
         };
-        let own_in_order = args.len() == own.len() && args.iter().zip(own.iter()).all(names);
-        own_in_order.then(|| self.written(vec![class.name.to_string()]))
+        for p in &ps.params {
+            let of = built.as_ref().and_then(|(path, args)| {
+                let at = args.params.iter().position(|arg| names(arg, p))?;
+                Some((self.written(path.clone()), at))
+            });
+            self.bound.push((p.name.name.to_string(), of));
+        }
+        for p in &ps.params {
+            if let Some(bound) = &p.constraint {
+                self.visit_ts_type(bound);
+            }
+            if let Some(default) = &p.default {
+                self.visit_ts_type(default);
+            }
+        }
     }
 }
 
@@ -450,8 +468,10 @@ impl<'a> Visit<'a> for Walk<'_> {
             walk.bind(ps, decl.as_ref());
             if let Some(parent) = &it.heritage {
                 let path = expression_path(&parent.expression);
-                if let Some(path) = path.clone() {
-                    walk.reference(path, How::Value);
+                match path.clone() {
+                    Some(path) => walk.reference(path, How::Value),
+                    // `extends mixin<M>()`: what the expression names.
+                    None => walk.visit_expression(&parent.expression),
                 }
                 walk.args(path, parent.type_arguments.as_deref());
             }
@@ -470,14 +490,48 @@ impl<'a> Visit<'a> for Walk<'_> {
         &mut self,
         it: &TSConstructSignatureDeclaration<'a>,
     ) {
-        let class = self.constructs(it);
         let outer = self.bound.len();
-        self.bind(it.type_parameters.as_deref(), class.as_ref());
+        let result = it.return_type.as_ref().map(|r| &r.type_annotation);
+        self.bind_constructed(it.type_parameters.as_deref(), result);
         self.visit_formal_parameters(&it.params);
-        if let Some(result) = &it.return_type {
-            self.visit_ts_type_annotation(result);
+        if let Some(result) = result {
+            self.visit_ts_type(result);
         }
         self.bound.truncate(outer);
+    }
+
+    fn visit_ts_constructor_type(&mut self, it: &TSConstructorType<'a>) {
+        let outer = self.bound.len();
+        let result = &it.return_type.type_annotation;
+        self.bind_constructed(it.type_parameters.as_deref(), Some(result));
+        self.visit_formal_parameters(&it.params);
+        self.visit_ts_type(result);
+        self.bound.truncate(outer);
+    }
+
+    // The parse binds no parameter of a function type's own, so a name
+    // of one is what the enclosing scope has it be.
+    fn visit_ts_function_type(&mut self, it: &TSFunctionType<'a>) {
+        for p in it.type_parameters.iter().flat_map(|ps| &ps.params) {
+            if let Some(bound) = &p.constraint {
+                self.visit_ts_type(bound);
+            }
+            if let Some(default) = &p.default {
+                self.visit_ts_type(default);
+            }
+        }
+        if let Some(this) = &it.this_param {
+            self.visit_ts_this_parameter(this);
+        }
+        self.visit_formal_parameters(&it.params);
+        self.visit_ts_type_annotation(&it.return_type);
+    }
+
+    // `this` is the interface or the class it is written in, a value.
+    fn visit_ts_this_type(&mut self, _: &TSThisType) {
+        if let Some(holder) = self.holder.clone() {
+            self.push(Named::Decl(holder), How::Value);
+        }
     }
 
     fn visit_ts_type_reference(&mut self, it: &TSTypeReference<'a>) {
@@ -491,7 +545,9 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     fn visit_ts_type_operator(&mut self, it: &TSTypeOperator<'a>) {
         match it.operator {
-            TSTypeOperatorOperator::Keyof => self.read_as(&it.type_annotation, How::KeyOf),
+            TSTypeOperatorOperator::Keyof if !self.mapped_keys => {
+                self.read_as(&it.type_annotation, How::KeyOf)
+            }
             _ => walk::walk_ts_type_operator(self, it),
         }
     }
@@ -505,13 +561,12 @@ impl<'a> Visit<'a> for Walk<'_> {
         let outer = self.bound.len();
         self.bound.push((it.key.name.to_string(), None));
         // An object of the keys of what it maps over is a value of it:
-        // the evaluator reads one with its source's members as the source.
-        match it.constraint.without_parenthesized() {
-            TSType::TSTypeOperatorType(keys) if keys.operator == TSTypeOperatorOperator::Keyof => {
-                self.visit_ts_type(&keys.type_annotation)
-            }
-            keys => self.visit_ts_type(keys),
-        }
+        // the evaluator reads one with its source's members as the
+        // source, through an `Extract`, an `Exclude` and an intersection
+        // of the keys too. So a `keyof` anywhere in the keys is a value's.
+        let outer_keys = std::mem::replace(&mut self.mapped_keys, true);
+        self.visit_ts_type(&it.constraint);
+        self.mapped_keys = outer_keys;
         if let Some(name) = &it.name_type {
             self.visit_ts_type(name);
         }
@@ -523,8 +578,12 @@ impl<'a> Visit<'a> for Walk<'_> {
 
     fn visit_ts_conditional_type(&mut self, it: &TSConditionalType<'a>) {
         let outer = self.bound.len();
-        walk::walk_ts_conditional_type(self, it);
+        self.visit_ts_type(&it.check_type);
+        self.visit_ts_type(&it.extends_type);
+        self.visit_ts_type(&it.true_type);
+        // An `infer` name is bound in the true branch alone.
         self.bound.truncate(outer);
+        self.visit_ts_type(&it.false_type);
     }
 
     fn visit_ts_infer_type(&mut self, it: &TSInferType<'a>) {
@@ -556,14 +615,12 @@ impl<'a> Visit<'a> for Walk<'_> {
 
 /// What the source reads as a map alone.
 #[derive(Clone, Debug, Default)]
-pub struct Maps {
+pub(crate) struct Maps {
     /// The interfaces: something a root reaches keys or indexes each, and
     /// no reference to it is a value's.
-    pub interfaces: HashSet<TypeId>,
+    pub(crate) interfaces: HashSet<TypeId>,
     /// Those of them nothing keys but the lib's map they extend.
-    pub heirs: HashSet<TypeId>,
-    /// The type parameters of classes and interfaces, by position.
-    pub params: HashSet<(TypeId, usize)>,
+    pub(crate) heirs: HashSet<TypeId>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -585,8 +642,15 @@ enum Read {
 /// `roots` are the declarations that exist at runtime, with those a
 /// value is one of whatever reads them: what is reached is reached from
 /// them and from the functions and variables. `heirs` are the interfaces
-/// that extend a lib's map, which is all that reads them as one.
-pub fn settle(gctx: &GlobalContext, roots: &HashSet<TypeId>, heirs: &HashSet<TypeId>) -> Maps {
+/// that extend a lib's map, which is all that reads them as one. `shared`
+/// are the declarations a lib declares too: what the lib has each read
+/// its parameters as is none the walk sees, so none of them is a map's.
+pub(crate) fn settle(
+    gctx: &GlobalContext,
+    roots: &HashSet<TypeId>,
+    heirs: &HashSet<TypeId>,
+    shared: &HashSet<TypeId>,
+) -> Maps {
     let reads = &gctx.reads;
     let mut named: HashMap<String, Vec<TypeId>> = HashMap::new();
     for (id, decl) in gctx.iter_types() {
@@ -617,7 +681,8 @@ pub fn settle(gctx: &GlobalContext, roots: &HashSet<TypeId>, heirs: &HashSet<Typ
 
     let mut params: HashSet<(TypeId, usize)> = HashSet::new();
     for (decl, n) in &reads.blocks {
-        if let Some(id) = resolve(decl).filter(|id| generic(*id)) {
+        let whole = |id: &TypeId| generic(*id) && !shared.contains(id);
+        if let Some(id) = resolve(decl).filter(whole) {
             params.extend((0..*n).map(|j| (id, j)));
         }
     }
@@ -627,6 +692,9 @@ pub fn settle(gctx: &GlobalContext, roots: &HashSet<TypeId>, heirs: &HashSet<Typ
     let mut refs: HashMap<Target, Vec<(Read, Option<TypeId>)>> = HashMap::new();
     let mut reached: HashSet<TypeId> = roots.clone();
     let mut names: HashMap<TypeId, Vec<TypeId>> = HashMap::new();
+    // The values of a parameter of what is no class or interface: of an
+    // alias a construct signature builds its result through.
+    let mut through: Vec<(TypeId, Option<TypeId>)> = Vec::new();
     for r in &reads.refs {
         let (decl, at) = match &r.names {
             Named::Decl(w) => (w, None),
@@ -651,6 +719,12 @@ pub fn settle(gctx: &GlobalContext, roots: &HashSet<TypeId>, heirs: &HashSet<Typ
             continue;
         };
         reach(id);
+        if at.is_some() && !generic(id) {
+            if matches!(r.how, How::Value) {
+                through.push((id, holder));
+            }
+            continue;
+        }
         let read = match &r.how {
             How::KeyOf | How::Index => Read::Keyed,
             How::Arg(of, j) => resolve(of).map_or(Read::Value, |of| Read::Arg(of, *j)),
@@ -668,6 +742,25 @@ pub fn settle(gctx: &GlobalContext, roots: &HashSet<TypeId>, heirs: &HashSet<Typ
         }
     }
     let written_in_reach = |holder: &Option<TypeId>| holder.is_none_or(|h| reached.contains(&h));
+    // Which parameter of what the alias names it is, is the lowering's to
+    // say: each is a value.
+    for (alias, holder) in through {
+        let mut seen = HashSet::new();
+        let mut pending = vec![alias];
+        while let Some(id) = pending.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if !generic(id) {
+                pending.extend(names.get(&id).into_iter().flatten());
+                continue;
+            }
+            for p in params.iter().filter(|(of, _)| *of == id) {
+                let read = (Read::Value, holder);
+                refs.entry(Target::Param(p.0, p.1)).or_default().push(read);
+            }
+        }
+    }
 
     let candidates: HashSet<TypeId> = gctx
         .iter_types()
@@ -721,7 +814,6 @@ pub fn settle(gctx: &GlobalContext, roots: &HashSet<TypeId>, heirs: &HashSet<Typ
             return Maps {
                 heirs: maps.difference(&read_by_keys).copied().collect(),
                 interfaces: maps,
-                params: map_only,
             };
         }
         left.extend(unread);
@@ -778,7 +870,7 @@ mod tests {
             .iter_types()
             .filter(|(_, d)| matches!(d.kind, TypeKind::Class(_)));
         let roots: HashSet<TypeId> = classes.map(|(id, _)| id).collect();
-        let maps = settle(&gctx, &roots, &HashSet::new());
+        let maps = settle(&gctx, &roots, &HashSet::new(), &HashSet::new());
         let name = |id: &TypeId| crate::parse::declaration_name(&gctx.get_type(*id).kind);
         let mut names: Vec<String> = maps.interfaces.iter().filter_map(name).collect();
         names.sort();
@@ -1052,5 +1144,103 @@ mod tests {
         assert_eq!(maps(module), ["M"]);
         let augmented = "declare module \"m\" { export function take(m: M): void; }";
         assert!(maps(&format!("{module}\n{augmented}")).is_empty());
+    }
+
+    #[test]
+    fn the_keys_of_a_mapped_type_are_a_value_of_what_they_key() {
+        for value in [
+            "declare function f(): { [K in Extract<keyof M, string>]: M[K] };",
+            "declare function f(): { [K in Exclude<keyof M, never>]: M[K] };",
+            "declare function f(x: { [K in keyof M & string]: M[K] }): void;",
+            "declare function f(): { [K in Extract<Exclude<keyof M, never>, string>]: M[K] };",
+        ] {
+            assert!(whole(value), "{value}");
+        }
+        assert_eq!(store(""), ["Settings"]);
+        for all in [
+            "{ [K in Extract<keyof T, string>]: T[K] }",
+            "{ [K in keyof T & string]: T[K] }",
+        ] {
+            assert!(store(&format!("all(): {all};")).is_empty(), "{all}");
+        }
+    }
+
+    #[test]
+    fn an_infer_name_is_bound_in_the_true_branch_alone() {
+        let un = |branches: &str| {
+            format!("type Un<T> = T extends Promise<infer M> ? {branches}; declare function f(): Un<string>;")
+        };
+        assert!(whole(&un("never : M")));
+        assert!(!whole(&un("M : never")));
+        assert!(store("rest(): string extends Array<infer T> ? never : T;").is_empty());
+        assert_eq!(
+            store("rest(): string extends Array<infer T> ? T : never;"),
+            ["Settings"]
+        );
+    }
+
+    #[test]
+    fn a_function_types_own_parameter_is_the_enclosing_name() {
+        assert!(whole("declare function f(cb: <M>(x: M) => void): void;"));
+        assert!(store("map: <T>(x: T) => T;").is_empty());
+    }
+
+    #[test]
+    fn this_is_a_value_of_what_it_is_written_in() {
+        for member in ["self: this", "all: this[]", "each: (x: this) => void"] {
+            let src = format!(
+                "interface M {{ a: string; {member} }}
+                 declare function key<K extends keyof M>(k: K): M[K];"
+            );
+            assert!(maps(&src).is_empty(), "{member}");
+        }
+    }
+
+    #[test]
+    fn what_a_classs_parent_expression_names_is_a_value() {
+        assert!(whole(
+            "declare function mixin<T>(): new () => object;
+             declare class C extends mixin<M>() {}"
+        ));
+    }
+
+    #[test]
+    fn a_constructors_own_parameter_is_its_results_however_it_is_written() {
+        let iface = "interface Emitter<T> { on<K extends keyof T>(type: K): void }
+            interface SockMap { open: string }
+            declare class Sock { m(this: Emitter<SockMap>): void }";
+        for (var, map) in [
+            ("declare var Emitter: new <T>(x: T) => Emitter<T>;", false),
+            ("declare var Emitter: new <T>() => Emitter<T>;", true),
+            (
+                "declare var Emitter: { new <A, T>(a: A, x: T): Emitter<T> };",
+                false,
+            ),
+            (
+                "type Made<T> = Emitter<T>;
+                 declare var Emitter: { new <T>(x: T): Made<T> };",
+                false,
+            ),
+            (
+                "type Made<T> = Emitter<T>;
+                 declare var Emitter: { new <T>(): Made<T> };",
+                true,
+            ),
+        ] {
+            let src = format!("{iface}\n{var}");
+            assert_eq!(maps(&src) == ["SockMap"], map, "{var}");
+        }
+        let qualified = |params: &str| {
+            format!(
+                "declare namespace lib {{
+                   interface Em<T> {{ on<K extends keyof T>(type: K): void }}
+                   var Em: {{ new <T>({params}): lib.Em<T> }};
+                 }}
+                 interface SockMap {{ open: string }}
+                 declare class Sock {{ m(this: lib.Em<SockMap>): void }}"
+            )
+        };
+        assert_eq!(maps(&qualified("")), ["SockMap"]);
+        assert!(maps(&qualified("x: T")).is_empty());
     }
 }

@@ -1977,10 +1977,10 @@ impl<'a> Lowerer<'a> {
         // below are of what is left, so a map warns of none.
         let lib_roots = self.opts.lib.iter().flat_map(|l| &l.roots);
         let roots: Vec<String> = lib_roots.chain(&self.opts.roots).cloned().collect();
-        let (mut maps, heirs) = self.maps(&ir, &roots);
+        let [mut maps, heirs, of_libs] = self.maps(&ir, &roots);
         if !self.opts.type_interfaces {
             // What extends a lib's map is one by the lib's statement.
-            maps.retain(|map| heirs.contains(map));
+            maps.retain(|map| of_libs.contains(map));
         }
         let lost = state_maps(&mut ir, &maps, &heirs);
         let built = std::mem::take(&mut self.requires_nothing);
@@ -2014,10 +2014,11 @@ impl<'a> Lowerer<'a> {
     }
 
     /// The interfaces of `ir` the source reads as a map alone
-    /// ([`crate::parse::maps`]), and those of them that are one for the
-    /// lib's map they extend. `roots` are declarations a value is one of
-    /// whatever reads them.
-    fn maps(&self, ir: &abi::Ir, roots: &[String]) -> (HashSet<Location>, HashSet<Location>) {
+    /// ([`crate::parse::maps`]), those of them that are one for the
+    /// lib's map they extend alone, and every interface that extends a
+    /// lib's map. `roots` are declarations a value is one of whatever
+    /// reads them.
+    fn maps(&self, ir: &abi::Ir, roots: &[String]) -> [HashSet<Location>; 3] {
         use ts_gen_abi::reach;
         use ts_gen_abi::resolve::{Target, TypeDecl};
         let libs: Vec<&abi::Ir> = self.opts.with.iter().collect();
@@ -2037,10 +2038,23 @@ impl<'a> Lowerer<'a> {
         // a class, an interface with a JS value of its own.
         let mut real = HashSet::new();
         let mut ids = HashMap::new();
+        // A declaration TypeScript's lib has too is more than the input
+        // writes of it: one a lib IR declares, or an interface with no JS
+        // value of its own that the producer reads undeclared.
+        let mut shared = HashSet::new();
         for (id, decl) in self.gctx.iter_types() {
             let Some(loc) = located(&id) else {
                 continue;
             };
+            let own = stated.get(&loc).is_some_and(|c| reach::is_real(c));
+            let undeclared = match (&decl.kind, &loc.path[..]) {
+                (TypeKind::Interface(_), [name]) => Self::reads_undeclared(name) && !own,
+                _ => false,
+            };
+            let of_a_lib = self.lib_types.contains_key(&loc.path.join("."));
+            if loc.module.is_none() && (of_a_lib || undeclared) {
+                shared.insert(id);
+            }
             let whole = match (&decl.kind, stated.get(&loc)) {
                 (TypeKind::Interface(_), Some(c)) => reach::is_real(c) || named.contains(&loc),
                 (TypeKind::Interface(_), None) | (TypeKind::Class(_), _) => true,
@@ -2079,12 +2093,16 @@ impl<'a> Lowerer<'a> {
                 break;
             }
         }
-        let read = crate::parse::maps::settle(self.gctx, &real, &heirs);
+        let read = crate::parse::maps::settle(self.gctx, &real, &heirs, &shared);
         let locate = |ids: &HashSet<TypeId>| -> HashSet<Location> {
             let located = ids.iter().filter_map(located);
             located.filter(|loc| stated.contains_key(loc)).collect()
         };
-        (locate(&read.interfaces), locate(&read.heirs))
+        [
+            locate(&read.interfaces),
+            locate(&read.heirs),
+            locate(&heirs),
+        ]
     }
 
     /// Reports a `@tw-abi` tag on the numeric literal `literal` of `at`,

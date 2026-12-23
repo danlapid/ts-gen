@@ -969,6 +969,17 @@ mod front {
         ": Ks",
         "<T extends Record<string, any>> {",
         "<X extends Record<string, any>> {",
+        "(x: { [K in ",
+        "(): { [K in ",
+        "[K in Extract<keyof Km",
+        "[K in Exclude<keyof Km",
+        "[K in keyof Km",
+        "[K in Extract<keyof T, string>]",
+        "[K in Exclude<keyof T, never>]",
+        "[K in keyof T & string]",
+        ": this;",
+        ": this[];",
+        ": (x: this) => void;",
     ];
 
     fn texts(target: For, write: fn(&mut Source, For) -> String) -> Vec<String> {
@@ -1153,8 +1164,12 @@ mod front {
     /// parameter that a `this` parameter alone names, one that is an arm
     /// of a union, a constructor type that a utility type copies from
     /// an interface keyed alone, and a type predicate in a generic
-    /// alias's object type. Each is with how many maps it names.
-    const ERASED: [(&str, usize); 29] = [
+    /// alias's object type; then a `keyof` in a mapped type's keys, of
+    /// the map and of a type parameter it is the argument of, an `infer`
+    /// name past its true branch, a function type's own type parameter,
+    /// of the map's name and of a class's parameter's, and a `this` in a
+    /// map. Each is with how many maps it names.
+    const ERASED: [(&str, usize); 35] = [
         ("(x: unknown): x is Km;", 1),
         ("(this: Km): void;", 1),
         ("(cb: (this: Km) => void): void;", 1),
@@ -1191,6 +1206,26 @@ mod front {
         ("(next: T | ((prev: T) => T)): void; }", 1),
         (": new () => Km; q", 1),
         (": (x: unknown) => x is T; q", 1),
+        ("]: Km[K] }", 1),
+        ("]: T[K] }", 1),
+        (" ? never : Km;", 1),
+        ("(cb: <Km>(x: Km) => void): void;", 1),
+        (": <T>(x: T) => T; }", 1),
+        (": this", 1),
+    ];
+
+    /// What marks the last erased shape, by the generic of TypeScript's
+    /// lib its text declares again: a function's result, that generic
+    /// at a map.
+    const REOPENED: [&str; 8] = [
+        "(): Promise<Km>;",
+        "(): PromiseLike<Km>;",
+        "(): Set<Km>;",
+        "(): Map<string, Km>;",
+        "(): WeakMap<object, Km>;",
+        "(): Iterable<Km>;",
+        "(): ArrayLike<Km>;",
+        "(): ReadableStream<Km>;",
     ];
 
     /// `text` without the number each of its names ends in.
@@ -1209,12 +1244,14 @@ mod front {
 
     /// The generator writes each erased shape, for each stage, and says
     /// of each text which maps its shapes name, so `lower-total` has a
-    /// map to hold to an `interface` wherever one is written.
+    /// map to hold to an `interface` wherever one is written. A text
+    /// declares a generic of the lib again once.
     #[test]
     fn maps_are_erased_each_way() {
         for target in [For::Ir { strict: false }, For::Rust] {
             let mut written = vec![0; ERASED.len()];
-            for seed in 0..3000 {
+            let mut reopened = [0; REOPENED.len()];
+            for seed in 0..5000 {
                 let bytes = seed_bytes(seed);
                 let dts::Reordered { text, whole, .. } =
                     dts::reordered(&mut Source::new(&bytes), target);
@@ -1224,6 +1261,14 @@ mod front {
                     let found = plain.matches(shape).count();
                     written[at] += found;
                     named += found * maps;
+                }
+                for (at, shape) in REOPENED.iter().enumerate() {
+                    let found = plain.matches(shape).count();
+                    reopened[at] += found;
+                    named += found;
+                    let lib = &shape[4..shape.find('<').unwrap()];
+                    let blocks = text.matches(&format!("interface {lib}<")).count();
+                    assert_eq!(blocks, found.min(1), "seed {seed}: `{lib}`\n{text}");
                 }
                 assert_eq!(named, whole.len(), "seed {seed}\n{text}");
                 for map in &whole {
@@ -1236,6 +1281,12 @@ mod front {
             let unwritten: Vec<usize> = (0..ERASED.len()).filter(unwritten).collect();
             let unwritten: Vec<&str> = unwritten.into_iter().map(|at| ERASED[at].0).collect();
             assert_eq!(unwritten, [""; 0], "{written:?}");
+            let unopened = |at: &usize| reopened[*at] == 0;
+            let unopened: Vec<usize> = (0..REOPENED.len()).filter(unopened).collect();
+            let unopened: Vec<&str> = unopened.into_iter().map(|at| REOPENED[at]).collect();
+            assert_eq!(unopened, [""; 0], "{reopened:?}");
+            let all: usize = reopened.iter().sum();
+            assert!(all >= 20, "{reopened:?}");
         }
     }
 

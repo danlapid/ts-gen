@@ -2,7 +2,7 @@
 
 pub mod annotate;
 pub mod attr;
-mod builtins;
+pub(crate) mod builtins;
 pub mod classify;
 pub mod ctx;
 pub mod docs;
@@ -11,7 +11,7 @@ mod erased_args;
 pub(crate) mod eval;
 pub mod first_pass;
 pub mod literal_union;
-pub mod maps;
+pub(crate) mod maps;
 pub mod members;
 pub mod merge;
 pub mod resolve;

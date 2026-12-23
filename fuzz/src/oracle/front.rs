@@ -1253,6 +1253,10 @@ fn tokens(t: &impl quote::ToTokens) -> String {
 struct Bindings {
     imports: Vec<Binding>,
     aliases: HashMap<String, String>,
+    /// The name a type declared under another is exported as: one
+    /// js-sys declares too is `Promise_`, and `pub use Promise_ as
+    /// Promise`.
+    exported: HashMap<String, String>,
 }
 
 impl Bindings {
@@ -1274,6 +1278,13 @@ impl Bindings {
                     self.aliases.insert(t.ident.to_string(), tokens(&t.ty));
                 }
                 syn::Item::ForeignMod(block) => self.block(block),
+                syn::Item::Use(syn::ItemUse {
+                    tree: syn::UseTree::Rename(r),
+                    ..
+                }) => {
+                    self.exported
+                        .insert(r.ident.to_string(), r.rename.to_string());
+                }
                 _ => {}
             }
         }
@@ -1347,7 +1358,12 @@ impl Bindings {
     }
 
     fn named(&self, owner: Option<&str>, form: Form, name: &str) -> Vec<&Binding> {
-        let named = |b: &&Binding| b.owner.as_deref() == owner && b.form == form && b.name == name;
+        let owned = |b: &Binding| {
+            let declared = b.owner.as_ref();
+            let exported = declared.and_then(|o| self.exported.get(o));
+            declared.map(String::as_str) == owner || exported.map(String::as_str) == owner
+        };
+        let named = |b: &&Binding| owned(b) && b.form == form && b.name == name;
         self.imports.iter().filter(named).collect()
     }
 }

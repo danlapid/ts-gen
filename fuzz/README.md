@@ -21,7 +21,7 @@ change for what its build leaves of five minutes.
 
 | oracle | checks |
 |---|---|
-| `lower-total` | a `.d.ts` lowers, by default and with `--strict-nullable`, to an IR that validates, names every declaration, and prints to text that parses back equal; each constant the text declares is a constant of the IR, of its literal's value and its tag's scalar; with its declarations in the reverse order it lowers to an IR that validates too, with the same `type interface`s; and a map that a function, a class or a variable names only where the IR states less than is written is an `interface` of it; and under `--no-type-interfaces` the same declarations lower to an IR that validates and states no `type interface` |
+| `lower-total` | a `.d.ts` lowers, by default and with `--strict-nullable`, to an IR that validates, names every declaration, and prints to text that parses back equal; each constant the text declares is a constant of the IR, of its literal's value and its tag's scalar; with its declarations in the reverse order it lowers to an IR that validates too, with the same `type interface`s; and a map that a function, a class or a variable names only where the IR states less than is written, or where the source alone reads a value, is an `interface` of it; and under `--no-type-interfaces` the same declarations lower to an IR that validates and states no `type interface` |
 | `lower-siblings` | one TypeScript type lowers alike in the positions IR.md §9 and LOWERING.md read alike: through an alias, with each empty, as a setter, nested, under `NonNullable` and `@tw-nullish`; a member returning a `Promise` rejects with what its `@throws` says (§16), written on it or in an `--annotate` side file; and a `@deprecated` or a `@tw-feature` is stated on the member it is written on, a constant too, and on no other |
 | `rust-total` | a `.d.ts` generates Rust, by default and with `--experimental-generic-mono --fallible`, that parses, skips nothing but for a listed reason, and has an import for every member of the IR, and none for a member of a `type interface` |
 | `rust-siblings` | a member has the same Rust types written out and through an alias, and the alias is declared as its type is as an argument |
@@ -254,8 +254,8 @@ bytes wrote before, in the same order, with these among it. A text
 added, with no bound on a generic's parameter: an interface nothing
 reached is kept whole, `Record` as the bound of an unreached generic
 too, and keyed by what is added it would be a `type interface` without
-its members' names, which `names-grow` would find: the last of the
-gaps below. `lower-total` lowers each text with its declarations in the
+its members' names, which `names-grow` would find: the last but one of
+the gaps below. `lower-total` lowers each text with its declarations in the
 reverse order as well, as `reordered` gives it: what is a `type
 interface` doesn't follow the order.
 It writes the erased shapes of LOWERING.md's "What the IR doesn't
@@ -301,10 +301,33 @@ of those four, the source names the map where a value is typed, and its
 map is a value however it is
 keyed: `reordered` gives the names of the maps so named with the text,
 and `lower-total` holds that none is a `type interface`. The maps are the ones a text declares for
-a keyed shape, never a type parameter. The first sixteen shapes are drawn by the bytes that
+a keyed shape, never a type parameter. Seven more name the map where
+the walk of the source has a reading of its own (LOWERING.md, "Reach"),
+which nothing of the IR shows: in the keys of a mapped type that hold
+its `keyof` and aren't one (`{ [K in Extract<keyof Km1, string>]:
+Km1[K] }`, under `Exclude<keyof Km1, never>` and as `keyof Km1 &
+string`), a function's parameter or its result, and the same over the
+type parameter of a class or an interface that keys it, named at the
+map; as an `infer` name of the map's, past the branch it is bound in
+(`type Ku2<T> = T extends Promise<infer Km1> ? never : Km1`, of a
+function's `Ku2<string>`); as a function type's own type parameter,
+which the parse binds none of (`cb: <Km1>(x: Km1) => void`, and `r3:
+<T>(x: T) => T` in a generic over `T` that keys it); as `this`, in a
+property of a map the shape declares and keys itself (`p3: this`,
+`this[]`, `(x: this) => void`); and as the argument of a generic
+TypeScript's lib has too, which the text declares again with a member
+of its own, once (`interface Promise<T> { q3(): void; }` beside `h4():
+Promise<Km1>`, and `PromiseLike`, `Set`, `Map`, `WeakMap`, `Iterable`,
+`ArrayLike` and `ReadableStream`). `lower-total` lowers with no lib IR,
+and the producer reads each of the eight with no declaration of it, so
+it holds them to no parameter that is a map alone there too. Each of
+the seven is a value's reference, and its map one of those `reordered`
+names. The first sixteen shapes are drawn by the bytes that
 drew them before there were more, so most texts are what they were. In
 a text `grown` the first part names a map and a class of its own, and
-the added part any, and keys what its keyed shapes do.
+the added part any, and keys what its keyed shapes do. It declares no
+generic of the lib again, and names one the first part did or the
+lib's own: the last of the gaps below.
 A function, a method, a property, an accessor, a variable and a
 constructor has a doc comment at times: `@tw-nullish`, or `@throws` of
 `never`, `TypeError`, `Error`, an error
@@ -436,7 +459,12 @@ and as `a text of the matrix lowers to no IR that validates` with any
 member. Each names its member in its second line, so `--keep-going`
 prints one failure of each member. A control is lowered once in a run.
 
-The matrix is seven million cases, three million of them under a
+A seed whose cases are all skipped passes, so the oracle would hold of
+nothing were no control to reduce `Settings`. `tests/matrix.rs` holds
+it to a floor: of the seeds `just test` runs it over, nearly all draw a
+case under a control that does.
+
+The matrix is seven million cases, five million of them under a
 control that reduces `Settings`, and a seed draws one. So
 `tests/matrix.rs` runs a covering sample, in a test `just test` leaves
 out:
@@ -453,7 +481,9 @@ all of them, the ones at `p` and at `p + n / 2`, modulo `n`. That is a
 quarter of a million cases on every core. `MATRIX_COMBOS` takes more of
 them, at even steps, and at 48 the whole matrix. A failure lists the
 members that fail, by what they fail as, each with how many of its
-cases do and the id of one.
+cases do and the id of one. It lowers every control, and fails where
+fewer of them reduce `Settings` than did, 16005 of 22464: a control
+that turns whole takes its cases out of what the matrix holds.
 
 ## Adding an oracle
 
@@ -806,6 +836,25 @@ its message has a shape of `gaps::REFUSALS`, each of which names its
   // `interface D` still: nothing reached names `T`
   declare var v: T;
   // added: `type interface D`
+  ```
+
+* **A lib's generic, declared again by what is added**
+  (no issue yet; `--close ReopenedByAddition`).
+  In a text `grown`, `gen::dts` has the added part declare no generic of
+  TypeScript's lib again: its shape that names one at a map writes the
+  function alone, of a generic the first part declared or of the lib's.
+  A `Promise`, a `Set` or a `Map` the input doesn't declare is the
+  `future`, the set or the map of the IR (LOWERING.md, "Primitive and
+  built-in types"), and one it declares, with one member more, is its
+  own interface wherever it is named. Declared by what is added, each
+  member of the first part that names it is typed again, which
+  `names-grow` holds of no addition:
+
+  ```ts
+  declare function load(): Promise<A>;
+  // `load(): future<A>`, in Rust `async fn load() -> Result<A, JsValue>`
+  interface Promise<T> { cancel(): void; }
+  // added: `load(): Promise<A> throws`, in Rust `fn load() -> Promise_<A>`
   ```
 
 Two more steps of `src/gaps.rs` have no issue and no `Gap`, and nothing

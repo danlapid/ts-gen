@@ -168,13 +168,21 @@ pub fn check(case: &Case) -> Verdict {
 /// The cases a seed draws until one says something.
 const DRAWS: usize = 4;
 
-fn reach_matrix(src: &mut Source) -> Result<(), Failure> {
+/// What the cases of a seed come to: the verdict of the first that says
+/// something, and `Skipped` where none of them does.
+pub fn drawn(src: &mut Source) -> Verdict {
     for _ in 0..DRAWS {
         match check(&matrix::case(src)) {
             Verdict::Skipped => continue,
-            Verdict::Held => return Ok(()),
-            Verdict::Failed(_, f) => return Err(f),
+            verdict => return verdict,
         }
     }
-    Ok(())
+    Verdict::Skipped
+}
+
+fn reach_matrix(src: &mut Source) -> Result<(), Failure> {
+    match drawn(src) {
+        Verdict::Skipped | Verdict::Held => Ok(()),
+        Verdict::Failed(_, f) => Err(f),
+    }
 }

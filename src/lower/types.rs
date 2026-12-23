@@ -2491,6 +2491,19 @@ impl Lowerer<'_> {
         Rc::new(subst)
     }
 
+    /// Whether `name` is a global of TypeScript's own lib that the
+    /// producer reads with no declaration of it: a built-in of the model,
+    /// a type [`Self::lib`] has a reading of, a utility type.
+    pub(crate) fn reads_undeclared(name: &str) -> bool {
+        crate::parse::builtins::is_builtin(name)
+            || crate::parse::eval::is_utility(name)
+            || INTERFACE_BUILTINS.contains(&name)
+            || matches!(
+                name,
+                "PromiseLike" | "Record" | "ReadonlySet" | "ReadonlyMap" | "ReadonlyArray"
+            )
+    }
+
     /// A lib type, which the input references but doesn't declare.
     fn lib(&mut self, name: &str, args: &[TypeRef], cx: &Tcx) -> abi::Type {
         match name {

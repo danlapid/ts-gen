@@ -10,7 +10,7 @@ use std::panic::catch_unwind;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ts_gen_fuzz::gen::matrix::{build, case, Case, BASES, BOUNDS, HOLDERS, INSTS, MEMBERS};
-use ts_gen_fuzz::oracle::matrix::{check, control, Kind, Verdict};
+use ts_gen_fuzz::oracle::matrix::{check, control, drawn, Kind, Verdict};
 use ts_gen_fuzz::{seed_bytes, Source};
 
 #[test]
@@ -91,6 +91,30 @@ fn seeds_draw_every_choice() {
     assert_eq!(drawn.len(), choices + MEMBERS.len());
 }
 
+/// The seeds `tests/smoke.rs` runs `reach-matrix` over, and how many of
+/// them draw a case that says something, at the least: 620 do, and a
+/// table with one more choice moves a few.
+const SEEDS: u64 = 625;
+const SEEDS_HELD: usize = 610;
+
+/// `reach-matrix` passes a seed whose cases are all skipped, so it holds
+/// of nothing once the controls stop reducing `Settings`: nearly every
+/// seed draws a case under a control that does.
+#[test]
+fn seeds_draw_a_control_that_reduces() {
+    let held = |seed: &u64| {
+        let bytes = seed_bytes(*seed);
+        matches!(drawn(&mut Source::new(&bytes)), Verdict::Held)
+    };
+    let held = (0..SEEDS).filter(held).count();
+    assert!(
+        held >= SEEDS_HELD,
+        "{held} of {SEEDS} seeds of `reach-matrix` draw a case whose control \
+         reduces `Settings`, under the {SEEDS_HELD} that do at the least: the \
+         others pass unchecked, so the oracle says less than it did"
+    );
+}
+
 /// `f` of each of `items`, in their order, run on every core.
 fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
@@ -123,6 +147,10 @@ fn combos() -> usize {
 }
 
 const PANIC: &str = "the lowering panics";
+
+/// How many of the matrix's controls reduce `Settings`: no fewer do, as
+/// a choice added to a table adds controls and takes none.
+const REDUCING: usize = 16005;
 
 /// Whether the control of `case` reduces `Settings`, or what it fails as.
 fn reduces(case: &Case) -> Result<bool, &'static str> {
@@ -165,6 +193,7 @@ fn members_hold_in_every_holder() {
         }
     }
     let reduce = each(&controls, reduces);
+    let reducing = reduce.iter().filter(|r| **r == Ok(true)).count();
 
     let mut failures: Vec<(Case, &'static str)> = Vec::new();
     let mut cases = Vec::new();
@@ -218,5 +247,12 @@ fn members_hold_in_every_holder() {
         failures.len(),
         cases.len(),
         report.join("\n")
+    );
+    assert!(
+        reducing >= REDUCING,
+        "{reducing} of the {} controls reduce `Settings` to a `type interface`, \
+         under the {REDUCING} that did: a case is held to nothing where its \
+         control leaves `Settings` whole, so the matrix says less than it did",
+        controls.len()
     );
 }

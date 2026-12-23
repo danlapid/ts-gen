@@ -15,7 +15,10 @@
 //! before what keys it or after, as TypeScript reads either. The erased
 //! shapes name such a map where the IR states less than is written, in a
 //! declaration that exists at runtime: the source names it a value, so
-//! the map is one all the same.
+//! the map is one all the same. So it is where a name is read as the walk
+//! of the source reads it alone: under a `keyof` in a mapped type's keys,
+//! as an `infer` name past its true branch, as a function type's own
+//! parameter, as `this`, and at a generic TypeScript's lib has too.
 
 use std::fmt::{self, Write as _};
 
@@ -416,6 +419,8 @@ pub struct Dts<'s, 'a> {
     base: [bool; BASE.len()],
     /// The text is one that is grown by a second part.
     pub(crate) grown: bool,
+    /// Writing the erased shapes of that second part.
+    pub(crate) adding: bool,
     /// The type parameter in scope.
     pub(crate) tparam: Option<&'static str>,
     /// The namespace being written, which qualifies its declarations.
@@ -438,6 +443,8 @@ pub struct Dts<'s, 'a> {
     maps: Vec<Keyed>,
     /// The maps an erased shape names, which are values for it.
     whole: Vec<String>,
+    /// The generics of TypeScript's lib the text declares again.
+    reopened: Vec<&'static str>,
 }
 
 struct Owner {
@@ -544,12 +551,15 @@ pub fn grown(src: &mut Source, target: For, extend: bool) -> (String, String) {
         // names a map and a class of the first, and the second any: a
         // map that was one alone is a value for it, which adds names and
         // takes none. What the second keys is what the keyed shapes of
-        // its part do, and it bounds a type parameter where they do.
+        // its part do, and it bounds a type parameter where they do. It
+        // declares no generic of the lib again
+        // (`gaps::reopens_none`).
         let (later, first) = (g.maps.split_off(maps), base);
         let classes = g.classes.split_off(seen.classes);
         base = g.erased(0, base, 0, true);
         g.maps.extend(later);
         g.classes.extend(classes);
+        g.adding = true;
         g.erased(base, to + base - first, added.keyed[2], added.bounded);
     }
     (g.text(base), g.text(g.items.len()))
@@ -571,6 +581,7 @@ impl<'s, 'a> Dts<'s, 'a> {
             nested: false,
             base: [false; BASE.len()],
             grown: false,
+            adding: false,
             tparam: None,
             namespace: None,
             depth: 0,
@@ -581,6 +592,7 @@ impl<'s, 'a> Dts<'s, 'a> {
             parents: Vec::new(),
             maps: Vec::new(),
             whole: Vec::new(),
+            reopened: Vec::new(),
         }
     }
 
@@ -1769,17 +1781,45 @@ impl Dts<'_, '_> {
 
 /// How many erased shapes there are, one for each place the IR states
 /// less than is written, and how many of them there were at first.
-const ERASED: usize = 29;
+const ERASED: usize = 36;
 const FIRST: usize = 16;
 /// The one that names the map as the argument of a generic that only
 /// keys it: a map there too, which the IR that states less validates as.
 const PASSED_ON: usize = 25;
+/// The one that declares the map it names, which a `this` of its own
+/// makes a value.
+const OWN: usize = 34;
+
+/// The keys of a mapped type over `M` that hold its `keyof` and aren't
+/// one: the evaluator reads the object as `M` through each.
+const MAPPED_KEYS: &[&str] = &[
+    "Extract<keyof M, string>",
+    "Exclude<keyof M, never>",
+    "keyof M & string",
+];
+
+/// The generics TypeScript's lib declares that a text declares again:
+/// each with its type parameters, as the lib writes them, and the
+/// arguments before the one a map is. The producer reads each with no
+/// declaration of it, so the lowering holds them shared with no lib IR.
+const LIBS: &[(&str, &str, &str)] = &[
+    ("Promise", "<T>", ""),
+    ("PromiseLike", "<T>", ""),
+    ("Set", "<T>", ""),
+    ("Map", "<K, V>", "string, "),
+    ("WeakMap", "<K extends WeakKey, V>", "object, "),
+    ("Iterable", "<T, TReturn = any, TNext = any>", ""),
+    ("ArrayLike", "<T>", ""),
+    ("ReadableStream", "<R = any>", ""),
+];
 
 /// The erased shapes (LOWERING.md, "Reach"): a function, a class or a
 /// variable, which exist at runtime, names a map
 /// only where the lowering reads a type as less than it is written. The
 /// map is a value for it, so an `interface` of the IR however it is
 /// keyed. They are drawn after the keyed shapes, whose maps they name.
+/// The last seven name it where the walk of the source has a reading of
+/// its own, which nothing of the IR shows.
 impl Dts<'_, '_> {
     /// Up to two erased shapes, each of a map declared for a keyed
     /// shape, and each of its declarations put somewhere among those of
@@ -1808,7 +1848,7 @@ impl Dts<'_, '_> {
                 self.items.insert(at, decl);
                 to += 1;
             }
-            if shape != PASSED_ON {
+            if !matches!(shape, PASSED_ON | OWN) {
                 self.whole.push(map.ty);
             }
         }
@@ -2054,7 +2094,7 @@ impl Dts<'_, '_> {
             }
             // A generic alias, which is read at each use: an object type
             // beside `null`, with a type predicate over its parameter.
-            _ => {
+            28 => {
                 let (alias, own) = (self.fresh("Ku"), self.member("p"));
                 let (other, class) = (self.member("q"), self.fresh("Ke"));
                 let property = self.member("r");
@@ -2065,6 +2105,97 @@ impl Dts<'_, '_> {
                     "declare class {class} {{ {property}: {alias}<{m}>; }}"
                 ));
                 return;
+            }
+            // A `keyof` in the keys of a mapped type, under a utility
+            // type or in an intersection: the object is one of the map's
+            // keys, a value of it.
+            29 => {
+                let keys = self.src.pick(MAPPED_KEYS).replace('M', m);
+                let mapped = format!("{{ [K in {keys}]: {m}[K] }}");
+                match self.src.flip() {
+                    true => format!("(x: {mapped}): void"),
+                    false => format!("(): {mapped}"),
+                }
+            }
+            // The same over the type parameter of a class or an interface
+            // that keys it, and a property of one that is a function type
+            // with a type parameter of that name: the parse binds none
+            // of a function type's own, so it is the generic's.
+            30 | 33 => {
+                let (generic, key) = (self.fresh("Ke"), self.member("q"));
+                let (member, variable) = (self.member("r"), self.member("w"));
+                let bound = bound(self);
+                let member = match shape {
+                    30 => {
+                        let keys = self.src.pick(MAPPED_KEYS).replace('M', "T");
+                        let mapped = format!("{{ [K in {keys}]: T[K] }}");
+                        match self.src.flip() {
+                            true => format!("{member}(x: {mapped}): void;"),
+                            false => format!("{member}(): {mapped};"),
+                        }
+                    }
+                    _ => format!("{member}: <T>(x: T) => T;"),
+                };
+                let head = match self.src.flip() {
+                    true => "declare class",
+                    false => "interface",
+                };
+                out.push(format!(
+                    "{head} {generic}<T{bound}> {{ {key}<K extends keyof T>(k: K): void; {member} }}"
+                ));
+                out.push(format!("declare const {variable}: {generic}<{m}>;"));
+                return;
+            }
+            // An `infer` name that is the map's, read past the branch it
+            // is bound in: the declaration.
+            31 => {
+                let alias = self.fresh("Ku");
+                out.push(format!(
+                    "type {alias}<T> = T extends Promise<infer {m}> ? never : {m};"
+                ));
+                format!("(): {alias}<string>")
+            }
+            // A function type's own type parameter of the map's name.
+            32 => format!("(cb: <{m}>(x: {m}) => void): void"),
+            // A map with a property of `this`, which is the map: one
+            // declared here, keyed as any other.
+            OWN => {
+                let (name, first) = (self.fresh("Km"), self.fresh("e"));
+                let (own, this) = (self.member("p"), Ty::Word("this"));
+                let ty = match self.src.below(3) {
+                    0 => this,
+                    1 => Ty::Array(Box::new(this)),
+                    _ => {
+                        let param = Param {
+                            name: "x".into(),
+                            optional: false,
+                            rest: false,
+                            ty: this,
+                        };
+                        Ty::Fn(vec![param], Box::new(Ty::Word("void")))
+                    }
+                };
+                let declared = vec![format!("{first}: A;"), format!("{own}: {ty};")];
+                out.push(format!("interface {name} {{ {} }}", declared.join(" ")));
+                self.whole.push(name.clone());
+                self.keyed_signature(&Keyed {
+                    ty: name,
+                    props: Some(vec![(false, Ty::named("A")), (false, ty)]),
+                    declared,
+                })
+            }
+            // A generic TypeScript's lib has too, declared again with a
+            // member of the text's, once in a text: the lib's reads its
+            // parameters as the input doesn't write, so its argument is
+            // a value.
+            _ => {
+                let (lib, tparams, before) = *self.src.pick(LIBS);
+                if !self.reopened.contains(&lib) && !gaps::reopens_none(self) {
+                    self.reopened.push(lib);
+                    let member = self.member("q");
+                    out.push(format!("interface {lib}{tparams} {{ {member}(): void; }}"));
+                }
+                format!("(): {lib}<{before}{m}>")
             }
         };
         let name = self.member("h");
